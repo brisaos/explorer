@@ -330,6 +330,76 @@ void test_instant_filter() {
     assert(idx.size() == 4);
 }
 
+void test_recursive_search() {
+    char root_dir[] = "/tmp/brisa-search-XXXXXX";
+    assert(mkdtemp(root_dir) != nullptr);
+
+    ui::String sub_a = explorer::join_path(root_dir, "alpha");
+    ui::String sub_b = explorer::join_path(sub_a.c_str(), "nested");
+    ui::String hid_d = explorer::join_path(root_dir, ".hidden_dir");
+    assert(mkdir(sub_a.c_str(), 0755) == 0);
+    assert(mkdir(sub_b.c_str(), 0755) == 0);
+    assert(mkdir(hid_d.c_str(), 0755) == 0);
+
+    ui::String f1 = explorer::join_path(root_dir, "top_report.txt");
+    ui::String f2 = explorer::join_path(sub_a.c_str(), "notes.md");
+    ui::String f3 = explorer::join_path(sub_b.c_str(), "final_REPORT.txt");
+    ui::String f4 = explorer::join_path(hid_d.c_str(), "secret_report.txt");
+    assert(write_bytes(f1.c_str(), 10));
+    assert(write_bytes(f2.c_str(), 20));
+    assert(write_bytes(f3.c_str(), 30));
+    assert(write_bytes(f4.c_str(), 40));
+
+    /* Asynchronous search pumped by ui::EventLoop with tiny batch size (2 entries per tick). */
+    ui::EventLoop loop;
+    explorer::RecursiveSearch search;
+    search.set_batch_size(2);
+
+    size_t batch_callbacks = 0;
+    bool done_called = false;
+    bool was_cancelled = false;
+    search.on_batch = [&](size_t n) {
+        if (n > 0) batch_callbacks++;
+    };
+    search.on_done = [&](bool cancelled) {
+        done_called = true;
+        was_cancelled = cancelled;
+        loop.quit(0);
+    };
+
+    assert(search.start(root_dir, "*report*.txt", false, &loop));
+    loop.run();
+
+    assert(done_called && !was_cancelled && !search.running() && search.finished());
+    assert(batch_callbacks >= 1);
+    assert(search.results().size() == 2);
+    bool saw_top = false, saw_nested = false;
+    for (size_t i = 0; i < search.results().size(); i++) {
+        if (search.results()[i].rel_path == "top_report.txt") saw_top = true;
+        if (search.results()[i].rel_path == "alpha/nested/final_REPORT.txt") saw_nested = true;
+    }
+    assert(saw_top && saw_nested);
+
+    /* With show_hidden=true, the hidden directory match is also discovered. */
+    explorer::RecursiveSearch search_hid;
+    assert(search_hid.start(root_dir, "report", true, nullptr));
+    while (search_hid.step_batch(1)) {
+    }
+    assert(search_hid.results().size() == 3);
+
+    /* Cancellation stops immediately and fires on_done(true). */
+    explorer::RecursiveSearch search_cancel;
+    bool cancel_flag = false;
+    search_cancel.on_done = [&](bool c) { cancel_flag = c; };
+    assert(search_cancel.start(root_dir, "report", true, nullptr));
+    assert(search_cancel.step_batch(1));
+    search_cancel.cancel();
+    assert(cancel_flag && !search_cancel.running());
+
+    ui::String err;
+    assert(explorer::remove_recursive(root_dir, &err));
+}
+
 } // namespace
 
 int main() {
@@ -339,6 +409,7 @@ int main() {
     test_drives_discovery();
     test_app_associations();
     test_instant_filter();
+    test_recursive_search();
     printf("[PASS] test_explorer\n");
     return 0;
 }
