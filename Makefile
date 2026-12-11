@@ -32,8 +32,8 @@ LIBS     := $(OS_BUILD)/libui.a \
             $(OS_BUILD)/imagelibs/lib/libjpeg.a \
             -lm
 
-SRCS := src/fs_model.cpp src/trash.cpp src/drives.cpp src/main.cpp
-OBJS := $(BUILD_DIR)/fs_model.o $(BUILD_DIR)/trash.o $(BUILD_DIR)/drives.o $(BUILD_DIR)/main.o
+SRCS := src/fs_model.cpp src/trash.cpp src/drives.cpp src/assoc.cpp src/main.cpp
+OBJS := $(BUILD_DIR)/fs_model.o $(BUILD_DIR)/trash.o $(BUILD_DIR)/drives.o $(BUILD_DIR)/assoc.o $(BUILD_DIR)/main.o
 
 .PHONY: all unit-test check install clean
 
@@ -61,9 +61,9 @@ install: all
 unit-test: $(BUILD_DIR)/test_explorer
 	$(abspath $(BUILD_DIR))/test_explorer
 
-$(BUILD_DIR)/test_explorer: tests/test_explorer.cpp $(BUILD_DIR)/fs_model.o $(BUILD_DIR)/trash.o $(BUILD_DIR)/drives.o $(GFX_OBJS) $(OS_BUILD)/libui.a | $(BUILD_DIR)
+$(BUILD_DIR)/test_explorer: tests/test_explorer.cpp $(BUILD_DIR)/fs_model.o $(BUILD_DIR)/trash.o $(BUILD_DIR)/drives.o $(BUILD_DIR)/assoc.o $(GFX_OBJS) $(OS_BUILD)/libui.a | $(BUILD_DIR)
 	$(MUSL_CXX) -static $(CXXFLAGS) -Wl,--gc-sections $(INC_FLAGS) \
-		tests/test_explorer.cpp $(BUILD_DIR)/fs_model.o $(BUILD_DIR)/trash.o $(BUILD_DIR)/drives.o $(LIBS) -o $@
+		tests/test_explorer.cpp $(BUILD_DIR)/fs_model.o $(BUILD_DIR)/trash.o $(BUILD_DIR)/drives.o $(BUILD_DIR)/assoc.o $(LIBS) -o $@
 
 check:
 	for f in $(SRCS) tests/test_explorer.cpp; do \

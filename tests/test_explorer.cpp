@@ -1,3 +1,4 @@
+#include "assoc.hpp"
 #include "drives.hpp"
 #include "fs_model.hpp"
 #include "trash.hpp"
@@ -227,6 +228,71 @@ void test_drives_discovery() {
     unlink(mock_path);
 }
 
+void test_app_associations() {
+    assert(explorer::shell_quote_arg("/home/a b.txt") == "'/home/a b.txt'");
+    assert(explorer::shell_quote_arg("it's.txt") == "'it'\\''s.txt'");
+
+    char app_dir[] = "/tmp/brisa-assoc-XXXXXX";
+    assert(mkdtemp(app_dir) != nullptr);
+
+    ui::String ed_path = explorer::join_path(app_dir, "editor.app");
+    FILE *f = fopen(ed_path.c_str(), "w");
+    assert(f != nullptr);
+    fprintf(f, "[app]\nid = editor\nname = Text Editor\nname_es = Editor de texto\n"
+               "icon = file\nexec = /bin/editor %%f\nmime_types = text/plain\n"
+               "extensions = .txt, md\n");
+    fclose(f);
+
+    ui::String vw_path = explorer::join_path(app_dir, "viewer.app");
+    f = fopen(vw_path.c_str(), "w");
+    assert(f != nullptr);
+    fprintf(f, "id = viewer\nname = Image Viewer\nicon = star\nexec = /bin/viewer %%f\n"
+               "mime_types = image/png, image/svg+xml\nextensions = png, svg\n");
+    fclose(f);
+
+    ui::String ex_path = explorer::join_path(app_dir, "explorer.app");
+    f = fopen(ex_path.c_str(), "w");
+    assert(f != nullptr);
+    fprintf(f, "id = explorer\nname = Brisa Files\nicon = folder\nexec = /bin/explorer %%f\n"
+               "mime_types = inode/directory\n");
+    fclose(f);
+
+    explorer::AppAssociations assoc;
+    assert(assoc.load_directory(app_dir) == 3);
+
+    const explorer::AppEntry *ed = assoc.find_for_file("/home/README.MD", false);
+    assert(ed != nullptr && ed->id == "editor");
+    assert(strcmp(ed->localized_name("es"), "Editor de texto") == 0);
+    assert(ed->format_exec("/home/my file.txt") == "/bin/editor '/home/my file.txt'");
+    assert(ed->format_exec() == "/bin/editor");
+
+    /* MIME fallback: .cpp maps to text/plain -> editor even though cpp wasn't in extensions. */
+    assert(assoc.find_for_file("/src/main.cpp", false) == ed);
+
+    /* Image association & directory association. */
+    const explorer::AppEntry *vw = assoc.find_for_file("/usr/share/wallpapers/a.SVG", false);
+    assert(vw != nullptr && vw->id == "viewer");
+    const explorer::AppEntry *dir_app = assoc.find_for_file("/tmp", true);
+    assert(dir_app != nullptr && dir_app->id == "explorer");
+
+    /* Override directory replaces matching id. */
+    char ov_dir[] = "/tmp/brisa-assoc-ov-XXXXXX";
+    assert(mkdtemp(ov_dir) != nullptr);
+    ui::String ov_ed = explorer::join_path(ov_dir, "editor.app");
+    f = fopen(ov_ed.c_str(), "w");
+    assert(f != nullptr);
+    fprintf(f, "id = editor\nname = Custom Editor\nexec = /bin/custom-ed\nextensions = txt\n");
+    fclose(f);
+    assert(assoc.load_directory(ov_dir) == 1);
+    const explorer::AppEntry *ed2 = assoc.find_by_id("editor");
+    assert(ed2 != nullptr && ed2->name == "Custom Editor");
+    assert(ed2->format_exec("/tmp/a.txt", true) == "/bin/custom-ed '/tmp/a.txt'");
+
+    ui::String err;
+    assert(explorer::remove_recursive(app_dir, &err));
+    assert(explorer::remove_recursive(ov_dir, &err));
+}
+
 } // namespace
 
 int main() {
@@ -234,6 +300,7 @@ int main() {
     test_read_and_sort_directory();
     test_trash_manager();
     test_drives_discovery();
+    test_app_associations();
     printf("[PASS] test_explorer\n");
     return 0;
 }
