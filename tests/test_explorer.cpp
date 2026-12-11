@@ -1,4 +1,5 @@
 #include "fs_model.hpp"
+#include "trash.hpp"
 
 #include <assert.h>
 #include <fcntl.h>
@@ -98,11 +99,88 @@ void test_read_and_sort_directory() {
     rmdir(tmp_dir);
 }
 
+void test_trash_manager() {
+    assert(explorer::trash_percent_encode("/home/my file%1.txt") == "/home/my%20file%251.txt");
+    assert(explorer::trash_percent_decode("/home/my%20file%251.txt") == "/home/my file%1.txt");
+
+    char work_dir[] = "/tmp/brisa-trash-work-XXXXXX";
+    assert(mkdtemp(work_dir) != nullptr);
+    ui::String trash_root = explorer::join_path(work_dir, ".Trash");
+    explorer::TrashManager tm(trash_root.c_str());
+
+    /* Refuse trashing "/" or Trash itself. */
+    ui::String err;
+    assert(!tm.move_to_trash("/", nullptr, &err));
+    assert(!err.empty());
+
+    /* Trash a file with spaces in name and a directory containing a nested file. */
+    ui::String f1 = explorer::join_path(work_dir, "hello world.txt");
+    ui::String d1 = explorer::join_path(work_dir, "folder_a");
+    ui::String nested = explorer::join_path(d1.c_str(), "inside.dat");
+    assert(write_bytes(f1.c_str(), 42));
+    assert(mkdir(d1.c_str(), 0755) == 0);
+    assert(write_bytes(nested.c_str(), 128));
+
+    ui::String id1, id2;
+    assert(tm.move_to_trash(f1.c_str(), &id1, &err));
+    assert(id1 == "hello world.txt");
+    assert(access(f1.c_str(), F_OK) != 0);
+
+    assert(tm.move_to_trash(d1.c_str(), &id2, &err));
+    assert(id2 == "folder_a");
+    assert(access(d1.c_str(), F_OK) != 0);
+
+    /* Name collision when trashing another file with the same name -> suffix .2. */
+    assert(write_bytes(f1.c_str(), 7));
+    ui::String id3;
+    assert(tm.move_to_trash(f1.c_str(), &id3, &err));
+    assert(id3 == "hello world.txt.2");
+
+    ui::Vec<explorer::TrashItem> items;
+    assert(tm.list_items(&items));
+    assert(items.size() == 3);
+    bool saw_dir = false;
+    bool saw_orig_spaces = false;
+    for (size_t i = 0; i < items.size(); i++) {
+        if (items[i].trash_id == "folder_a") {
+            saw_dir = items[i].is_dir && items[i].original_path == d1;
+        }
+        if (items[i].trash_id == "hello world.txt") {
+            saw_orig_spaces = (items[i].original_path == f1 && items[i].size == 42 &&
+                               !items[i].deletion_date.empty());
+        }
+    }
+    assert(saw_dir && saw_orig_spaces);
+
+    /* Restore file and directory back to original paths. */
+    ui::String restored1, restored2;
+    assert(tm.restore_item(id1.c_str(), &restored1, &err));
+    assert(restored1 == f1);
+    struct stat st{};
+    assert(stat(f1.c_str(), &st) == 0 && st.st_size == 42);
+
+    /* Restoring colliding second file produces non-clobbering .restored path. */
+    ui::String restored3;
+    assert(tm.restore_item(id3.c_str(), &restored3, &err));
+    assert(restored3 != f1 && access(restored3.c_str(), F_OK) == 0);
+
+    assert(tm.restore_item(id2.c_str(), &restored2, &err));
+    assert(restored2 == d1 && access(nested.c_str(), F_OK) == 0);
+
+    /* Trash again and empty_trash clears everything. */
+    assert(tm.move_to_trash(restored3.c_str(), nullptr, &err));
+    assert(tm.empty_trash(&err));
+    assert(tm.list_items(&items) && items.empty());
+
+    assert(explorer::remove_recursive(work_dir, &err));
+}
+
 } // namespace
 
 int main() {
     test_paths_and_formatting();
     test_read_and_sort_directory();
+    test_trash_manager();
     printf("[PASS] test_explorer\n");
     return 0;
 }

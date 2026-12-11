@@ -19,8 +19,8 @@ Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built wi
 ## Milestones
 
 ### Stage 1 — Filesystem Model, Trash, Associations & Drives
-- [ ] **1.1** Directory listing (`opendir`/`readdir` + `lstat`), metadata formatting, directory-first sorting (Name, Size, Type, Modified; ascending/descending), and hidden files toggle (`Ctrl+H`).
-- [ ] **1.2** XDG-style Trash (`$HOME/.local/share/Trash/{files,info}` with `/tmp/.brisa-trash` fallback): `.trashinfo` metadata (original path + deletion date), move to trash, restore, and empty trash.
+- [x] **1.1** Directory listing (`opendir`/`readdir` + `lstat`), metadata formatting, directory-first sorting (Name, Size, Type, Modified; ascending/descending), and hidden files toggle (`Ctrl+H`).
+- [x] **1.2** XDG-style Trash (`$HOME/.local/share/Trash/{files,info}` with `/tmp/.brisa-trash` fallback): `.trashinfo` metadata (original path + deletion date), move to trash, restore, and empty trash.
 - [ ] **1.3** Removable drives & mount discovery (`/proc/mounts` + `/media/*` from `devd`), `statvfs` free/used capacity reporting, and safe unmount (`umount2`).
 - [ ] **1.4** `.app` file associations (`/usr/share/apps/*.app`): launch matching apps (`bterm`, editor, image viewer, etc.) via `fork` + `exec` with `%f` expansion and fallback by extension.
 
