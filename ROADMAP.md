@@ -31,7 +31,7 @@ Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built wi
 
 ### Stage 3 — Fluent UI: Dual Pane, Tabs, Breadcrumbs & Views
 - [x] **3.1** Mica window backdrop, top tab bar (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`), Back / Forward / Up (`Alt+Left/Right/Up`), Refresh (`F5`), clickable Breadcrumbs + editable path bar (`Ctrl+L`), and integrated search box.
-- [ ] **3.2** Navigation sidebar: Quick Access (*Home*, *Root*, *Tmp*, *Trash*) + *Drives* section with capacity indicator and eject button for removable media.
+- [x] **3.2** Navigation sidebar: Quick Access (*Home*, *Root*, *Tmp*, *Trash*) + *Drives* section with capacity indicator and eject button for removable media.
 - [ ] **3.3** Single and Dual-Pane split view (`F3`, `Tab` to switch active pane), toolbar + pane-to-pane Copy (`F5`) and Move (`F6`) actions, Details list view (sortable column headers) and Icons grid view, multi-selection (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`), and right-click context menu.
 - [ ] **3.4** Status bar (item count, selection count/size, free disk space), Light / Dark / High Contrast themes, keyboard accessibility, and English/Spanish (`en`/`es`) localization.
 
