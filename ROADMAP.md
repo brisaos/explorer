@@ -37,4 +37,4 @@ Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built wi
 
 ### Stage 4 — Verification & OS Integration
 - [x] **4.1** Host unit tests (`tests/test_explorer.cpp`): listing/sorting, breadcrumbs, instant & recursive search, copy/move/rename/cross-fs operations, Trash + restore, `.app` associations, and Light/Dark single & dual-pane canvas rendering.
-- [ ] **4.2** BrisaOS integration (`share/apps/explorer.app`, `Makefile` with `install`/`unit-test`/`check`) and headless QEMU test (`scripts/test-explorer.sh`) verifying Light/Dark screenshots, dual-pane toggle (`F3`), folder creation + search, and `Alt+F4` clean exit.
+- [x] **4.2** BrisaOS integration (`share/apps/explorer.app`, `Makefile` with `install`/`unit-test`/`check`) and headless QEMU test (`scripts/test-explorer.sh`) verifying Light/Dark screenshots, dual-pane toggle (`F3`), folder creation + search, and `Alt+F4` clean exit.
