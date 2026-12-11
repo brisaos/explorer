@@ -1,6 +1,7 @@
 #include "assoc.hpp"
 #include "drives.hpp"
 #include "fs_model.hpp"
+#include "search.hpp"
 #include "trash.hpp"
 
 #include <assert.h>
@@ -293,6 +294,42 @@ void test_app_associations() {
     assert(explorer::remove_recursive(ov_dir, &err));
 }
 
+void test_instant_filter() {
+    assert(explorer::match_name_query("README.md", ""));
+    assert(explorer::match_name_query("README.md", "   "));
+    assert(explorer::match_name_query("README.md", "read"));
+    assert(explorer::match_name_query("README.md", "ME.M"));
+    assert(!explorer::match_name_query("README.md", "xyz"));
+    assert(explorer::match_name_query("report_2026.txt", "rep*.TXT"));
+    assert(explorer::match_name_query("a1.cpp", "a?.cpp"));
+    assert(!explorer::match_name_query("a12.cpp", "a?.cpp"));
+
+    ui::Vec<explorer::FileEntry> all;
+    auto add = [&](const char *name, bool dir) {
+        explorer::FileEntry fe;
+        fe.name = name;
+        fe.is_dir = dir;
+        all.push_back(ui::move(fe));
+    };
+    add("Documents", true);
+    add("notes.txt", false);
+    add("Notes_Backup.MD", false);
+    add("photo.png", false);
+
+    ui::Vec<explorer::FileEntry> filtered;
+    explorer::filter_entries(all, "note", &filtered);
+    assert(filtered.size() == 2);
+    assert(filtered[0].name == "notes.txt");
+    assert(filtered[1].name == "Notes_Backup.MD");
+
+    ui::Vec<size_t> idx;
+    explorer::filter_entry_indices(all, "*.png", &idx);
+    assert(idx.size() == 1 && idx[0] == 3);
+
+    explorer::filter_entry_indices(all, "", &idx);
+    assert(idx.size() == 4);
+}
+
 } // namespace
 
 int main() {
@@ -301,6 +338,7 @@ int main() {
     test_trash_manager();
     test_drives_discovery();
     test_app_associations();
+    test_instant_filter();
     printf("[PASS] test_explorer\n");
     return 0;
 }

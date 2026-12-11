@@ -25,7 +25,7 @@ Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built wi
 - [x] **1.4** `.app` file associations (`/usr/share/apps/*.app`): launch matching apps (`bterm`, editor, image viewer, etc.) via `fork` + `exec` with `%f` expansion and fallback by extension.
 
 ### Stage 2 — Fast Search & Progress-Tracked File Operations
-- [ ] **2.1** Instant in-folder filter (`Ctrl+F`) as you type with zero extra disk I/O.
+- [x] **2.1** Instant in-folder filter (`Ctrl+F`) as you type with zero extra disk I/O.
 - [ ] **2.2** Non-blocking recursive subtree search (case-insensitive substring / `*` glob) running in cancellable `EventLoop` batches, displaying relative paths and opening results in place.
 - [ ] **2.3** Chunked non-blocking copy, move (including cross-filesystem `EXDEV` fallback), rename (`F2`), new folder (`Ctrl+Shift+N`), and delete queue with a Fluent modal progress dialog (`ui::ProgressBar`, active file, item/byte counts, Cancel button) and real error reporting.
 
