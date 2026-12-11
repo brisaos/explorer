@@ -1,12 +1,19 @@
 #include "assoc.hpp"
 #include "drives.hpp"
 #include "file_ops.hpp"
+#include "file_pane.hpp"
 #include "fs_model.hpp"
+#include "i18n.hpp"
+#include "nav_chrome.hpp"
 #include "search.hpp"
+#include "sidebar.hpp"
+#include "status_bar.hpp"
+#include "theme.hpp"
 #include "trash.hpp"
 
 #include <assert.h>
 #include <fcntl.h>
+#include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -500,6 +507,355 @@ void test_chunked_file_ops_and_progress() {
     assert(explorer::remove_recursive(root, &err));
 }
 
+void test_ui_widgets_and_interaction() {
+    explorer::set_explorer_locale("en");
+    ui::set_theme(ui::ThemeMode::Light);
+
+    char root[] = "/tmp/brisa-ui-XXXXXX";
+    assert(mkdtemp(root) != nullptr);
+
+    ui::String sub_a, sub_b, err;
+    assert(explorer::create_folder(root, "alpha_dir", &sub_a, &err));
+    assert(explorer::create_folder(root, "beta_dir", &sub_b, &err));
+    assert(write_bytes(explorer::join_path(root, "notes.txt").c_str(), 1200));
+    assert(write_bytes(explorer::join_path(root, "readme.md").c_str(), 400));
+    assert(write_bytes(explorer::join_path(root, ".secret").c_str(), 64));
+
+    /* Trash fixture */
+    char trash_root[] = "/tmp/brisa-uitrash-XXXXXX";
+    assert(mkdtemp(trash_root) != nullptr);
+    explorer::TrashManager trash(trash_root);
+    ui::String victim = explorer::join_path(root, "old.tmp");
+    assert(write_bytes(victim.c_str(), 128));
+    assert(trash.move_to_trash(victim.c_str(), nullptr, &err));
+
+    /* Exercise FilePane navigation, sorting, filtering, multi-select, and keyboard controls. */
+    ui::WidgetHost pane_host;
+    auto *pane = new explorer::FilePane();
+    pane_host.set_root(pane, true);
+    pane_host.layout(640, 420);
+
+    assert(pane->navigate(root, false));
+    assert(pane->visible_count() == 4); /* 2 dirs + 2 visible files (.secret hidden) */
+    assert(pane->tab_label() != "");
+
+    /* Live zero-I/O filter */
+    pane->set_filter_query("readme");
+    assert(pane->visible_count() == 1);
+    pane->set_filter_query("");
+    assert(pane->visible_count() == 4);
+
+    /* Multi-selection via keyboard (Ctrl+A) and Shift+Down */
+    pane_host.set_focus(pane, true);
+    ui::KeyEvent k_all;
+    k_all.kind = ui::KeyEventKind::Down;
+    k_all.keycode = KEY_A;
+    k_all.modifiers = ui::MOD_CTRL;
+    assert(pane_host.dispatch_key(k_all));
+    assert(pane->selected_count() == 4);
+    assert(pane->selected_bytes() == 1600);
+
+    ui::Vec<ui::String> sel_paths;
+    pane->selected_paths(&sel_paths);
+    assert(sel_paths.size() == 4);
+
+    /* Select single item (alpha_dir at index 0) and press Enter to open directory */
+    pane->select_single(0);
+    assert(pane->selected_count() == 1 && pane->first_selected_is_dir());
+    ui::KeyEvent k_enter;
+    k_enter.kind = ui::KeyEventKind::Down;
+    k_enter.keycode = KEY_ENTER;
+    assert(pane_host.dispatch_key(k_enter));
+    assert(pane->current_path() == sub_a);
+    assert(pane->can_back() && pane->can_up());
+
+    /* Backspace navigates up, Back/Forward work */
+    ui::KeyEvent k_bs;
+    k_bs.kind = ui::KeyEventKind::Down;
+    k_bs.keycode = KEY_BACKSPACE;
+    assert(pane_host.dispatch_key(k_bs));
+    assert(pane->current_path() == explorer::normalize_path(root));
+    assert(pane->go_back(&trash));
+    assert(pane->current_path() == sub_a);
+    assert(pane->go_forward(&trash));
+    assert(pane->current_path() == explorer::normalize_path(root));
+
+    /* Switch to Icons view and toggle hidden files */
+    pane->set_view_mode(explorer::ViewMode::Icons);
+    assert(pane->view_mode() == explorer::ViewMode::Icons);
+    pane->set_show_hidden(true, &trash);
+    assert(pane->visible_count() == 5);
+
+    /* Sort toggle flips ascending <-> descending */
+    pane->toggle_sort(explorer::SortField::Name);
+    assert(pane->sort_order() == explorer::SortOrder::Descending);
+    pane->toggle_sort(explorer::SortField::Size);
+    assert(pane->sort_field() == explorer::SortField::Size &&
+           pane->sort_order() == explorer::SortOrder::Ascending);
+
+    /* Trash view inside FilePane */
+    assert(pane->navigate_trash(trash, true));
+    assert(pane->is_trash_view() && pane->visible_count() == 1);
+    pane->select_single(0);
+    ui::Vec<ui::String> tids;
+    pane->selected_trash_ids(&tids);
+    assert(tids.size() == 1);
+
+    /* BreadcrumbBar editing & navigation */
+    ui::WidgetHost nav_host;
+    auto *nav = new explorer::NavSearchBar();
+    nav_host.set_root(nav, true);
+    nav_host.layout(800, 42);
+    nav->set_path("/home/brisa/docs", false);
+    assert(!nav->breadcrumbs()->is_editing());
+    nav->focus_path_edit();
+    assert(nav->breadcrumbs()->is_editing());
+    ui::KeyEvent k_esc;
+    k_esc.kind = ui::KeyEventKind::Down;
+    k_esc.keycode = KEY_ESC;
+    nav_host.dispatch_key(k_esc);
+    assert(!nav->breadcrumbs()->is_editing());
+
+    /* SidebarView Quick Access & removable drive eject */
+    ui::WidgetHost sb_host;
+    auto *sb = new explorer::SidebarView();
+    ui::Vec<explorer::DriveInfo> drives;
+    explorer::DriveInfo d1;
+    d1.name = "Root";
+    d1.mount_point = "/";
+    d1.fs_type = "ext4";
+    d1.total_bytes = 1000000;
+    d1.free_bytes = 600000;
+    d1.removable = false;
+    drives.push_back(d1);
+    explorer::DriveInfo d2;
+    d2.name = "USB";
+    d2.mount_point = "/media/usb0";
+    d2.fs_type = "vfat";
+    d2.total_bytes = 2000000;
+    d2.free_bytes = 1500000;
+    d2.removable = true;
+    drives.push_back(d2);
+
+    sb->set_trash_count(2);
+    sb->set_drives(drives);
+    ui::String picked_loc;
+    bool picked_trash = false;
+    sb->on_select_location = [&](const char *p, bool is_t) {
+        picked_loc = p;
+        picked_trash = is_t;
+    };
+    sb_host.set_root(sb, true);
+    sb_host.layout(188, 460);
+    sb_host.set_focus(sb, true);
+    assert(sb_host.dispatch_key(k_enter));
+    assert(!picked_loc.empty() && !picked_trash);
+
+    /* StatusBar English and Spanish localization */
+    explorer::StatusBar status;
+    status.set_counts(5, 2, 2048);
+    status.set_disk_space(true, 4096, 8192);
+    status.set_mode_hint(true, false);
+    ui::String en_l = status.left_text();
+    ui::String en_r = status.right_text();
+    assert(strstr(en_l.c_str(), "5 items") != nullptr);
+    assert(strstr(en_l.c_str(), "2 selected") != nullptr);
+    assert(strstr(en_r.c_str(), "Free:") != nullptr && strstr(en_r.c_str(), "Dual") != nullptr);
+
+    explorer::set_explorer_locale("es");
+    ui::String es_l = status.left_text();
+    ui::String es_r = status.right_text();
+    assert(strstr(es_l.c_str(), "5 elementos") != nullptr);
+    assert(strstr(es_l.c_str(), "2 seleccionados") != nullptr);
+    assert(strstr(es_r.c_str(), "Libre:") != nullptr && strstr(es_r.c_str(), "Doble") != nullptr);
+    explorer::set_explorer_locale("en");
+
+    /* NamePromptDialog modal submit */
+    explorer::NamePromptDialog prompt;
+    ui::String submitted;
+    prompt.on_submit = [&](const ui::String &v) { submitted = v; };
+    prompt.show(&pane_host, "New Folder", "Projects", "Create");
+    assert(prompt.is_open() && pane_host.has_modal_overlay());
+    pane_host.layout(640, 420);
+    assert(pane_host.dispatch_key(k_enter));
+    assert(!prompt.is_open() && submitted == "Projects");
+
+    assert(explorer::remove_recursive(root, &err));
+    assert(explorer::remove_recursive(trash_root, &err));
+}
+
+void test_canvas_render_single_and_dual_pane_themes() {
+    ui::i18n().set_locale("en");
+
+    char root[] = "/tmp/brisa-render-XXXXXX";
+    assert(mkdtemp(root) != nullptr);
+    ui::String sub, err;
+    assert(explorer::create_folder(root, "Documents", &sub, &err));
+    assert(write_bytes(explorer::join_path(root, "report.txt").c_str(), 4096));
+    assert(write_bytes(explorer::join_path(root, "script.sh").c_str(), 512));
+
+    constexpr int32_t W = 920;
+    constexpr int32_t H = 600;
+    const size_t npx = static_cast<size_t>(W) * static_cast<size_t>(H);
+    uint32_t *buf_light_single = static_cast<uint32_t *>(calloc(npx, sizeof(uint32_t)));
+    uint32_t *buf_light_dual = static_cast<uint32_t *>(calloc(npx, sizeof(uint32_t)));
+    uint32_t *buf_dark_dual = static_cast<uint32_t *>(calloc(npx, sizeof(uint32_t)));
+    uint32_t *buf_hc = static_cast<uint32_t *>(calloc(npx, sizeof(uint32_t)));
+    assert(buf_light_single && buf_light_dual && buf_dark_dual && buf_hc);
+
+    ui::WidgetHost host;
+    auto *mica = new explorer::MicaRoot();
+    auto *tab_bar = new explorer::ExplorerTabBar();
+    auto *nav_bar = new explorer::NavSearchBar();
+    auto *body = new ui::Column();
+    body->set_flex(1.0f);
+    body->set_gap(6);
+    body->set_padding(ui::Insets{4, 8, 6, 8});
+    body->set_cross_align(ui::Align::Stretch);
+
+    auto *toolbar = new explorer::ActionToolbar();
+    auto *content = new ui::Row();
+    content->set_flex(1.0f);
+    content->set_gap(6);
+    content->set_cross_align(ui::Align::Stretch);
+
+    auto *sidebar = new explorer::SidebarView();
+    auto *panes = new ui::Row();
+    panes->set_flex(1.0f);
+    panes->set_gap(6);
+    panes->set_cross_align(ui::Align::Stretch);
+
+    auto *left = new explorer::FilePane();
+    auto *right = new explorer::FilePane();
+    left->set_flex(1.0f);
+    right->set_flex(1.0f);
+    left->navigate(root, false);
+    left->select_single(0);
+    right->navigate(sub.c_str(), false);
+
+    panes->add_child(left);
+    panes->add_child(right);
+    content->add_child(sidebar);
+    content->add_child(panes);
+    body->add_child(toolbar);
+    body->add_child(content);
+
+    auto *status = new explorer::StatusBar();
+    mica->add_child(tab_bar);
+    mica->add_child(nav_bar);
+    mica->add_child(body);
+    mica->add_child(status);
+    host.set_root(mica, true);
+
+    ui::Vec<explorer::TabBadge> badges;
+    badges.push_back(explorer::TabBadge{ui::String("Documents"), ui::String("folder")});
+    tab_bar->sync_tabs(badges, 0);
+    nav_bar->set_path(root, false);
+    status->set_counts(left->visible_count(), left->selected_count(), left->selected_bytes());
+    status->set_disk_space(true, 10ULL << 30, 20ULL << 30);
+
+    auto avg_luma = [npx](const uint32_t *px) -> double {
+        double sum = 0.0;
+        for (size_t i = 0; i < npx; i++) {
+            uint32_t c = px[i];
+            uint32_t r = (c >> 16) & 0xffu;
+            uint32_t g = (c >> 8) & 0xffu;
+            uint32_t b = c & 0xffu;
+            sum += 0.299 * r + 0.587 * g + 0.114 * b;
+        }
+        return sum / static_cast<double>(npx);
+    };
+
+    auto diff_pixels = [npx](const uint32_t *a, const uint32_t *b) -> size_t {
+        size_t d = 0;
+        for (size_t i = 0; i < npx; i++) {
+            if (a[i] != b[i]) d++;
+        }
+        return d;
+    };
+
+    /* 1. Light theme, single-pane Details view */
+    ui::set_theme(ui::ThemeMode::Light);
+    right->set_visible(false);
+    left->set_active_pane(true, false);
+    tab_bar->set_dual_pane(false);
+    toolbar->sync_state(false, true, false, false, explorer::ViewMode::Details, false, 0);
+    status->set_mode_hint(false, false);
+    host.layout(W, H);
+    {
+        gfx::Canvas cv(buf_light_single, W, H, W * 4);
+        host.paint(cv, gfx::Rect{0, 0, W, H}, 120u);
+    }
+    double luma_light = avg_luma(buf_light_single);
+    assert(luma_light > 190.0);
+
+    /* 2. Light theme, dual-pane + Icons view */
+    right->set_visible(true);
+    left->set_view_mode(explorer::ViewMode::Icons);
+    right->set_view_mode(explorer::ViewMode::Details);
+    left->set_active_pane(true, true);
+    right->set_active_pane(false, true);
+    tab_bar->set_dual_pane(true);
+    toolbar->sync_state(false, true, true, true, explorer::ViewMode::Icons, false, 0);
+    status->set_mode_hint(true, true);
+    host.layout(W, H);
+    {
+        gfx::Canvas cv(buf_light_dual, W, H, W * 4);
+        host.paint(cv, gfx::Rect{0, 0, W, H}, 120u);
+    }
+    assert(diff_pixels(buf_light_single, buf_light_dual) > 15000);
+
+    /* 3. Dark theme, dual-pane Details view + progress overlay paint */
+    ui::set_theme(ui::ThemeMode::Dark);
+    left->set_view_mode(explorer::ViewMode::Details);
+    toolbar->sync_state(false, true, true, true, explorer::ViewMode::Details, false, 0);
+    host.layout(W, H);
+    {
+        gfx::Canvas cv(buf_dark_dual, W, H, W * 4);
+        host.paint(cv, gfx::Rect{0, 0, W, H}, 120u);
+    }
+    double luma_dark = avg_luma(buf_dark_dual);
+    assert(luma_dark < 75.0);
+    assert(diff_pixels(buf_light_dual, buf_dark_dual) > 250000);
+
+    /* Render OpProgressDialog overlay on top of Dark dual-pane */
+    explorer::OpProgressDialog dlg;
+    explorer::OpProgress prog;
+    prog.kind = explorer::OpKind::Copy;
+    prog.current_item = "report.txt";
+    prog.items_done = 1;
+    prog.items_total = 3;
+    prog.bytes_done = 2048;
+    prog.bytes_total = 4096;
+    prog.active = true;
+    dlg.update(prog);
+    dlg.show(&host);
+    host.layout(W, H);
+    {
+        gfx::Canvas cv(buf_dark_dual, W, H, W * 4);
+        host.paint(cv, gfx::Rect{0, 0, W, H}, 120u);
+    }
+    dlg.hide();
+
+    /* 4. High Contrast theme */
+    ui::set_theme(ui::ThemeMode::HighContrast);
+    right->set_visible(false);
+    left->set_active_pane(true, false);
+    host.layout(W, H);
+    {
+        gfx::Canvas cv(buf_hc, W, H, W * 4);
+        host.paint(cv, gfx::Rect{0, 0, W, H}, 120u);
+    }
+    assert(avg_luma(buf_hc) < 60.0);
+
+    free(buf_light_single);
+    free(buf_light_dual);
+    free(buf_dark_dual);
+    free(buf_hc);
+    ui::set_theme(ui::ThemeMode::Light);
+    assert(explorer::remove_recursive(root, &err));
+}
+
 } // namespace
 
 int main() {
@@ -511,6 +867,8 @@ int main() {
     test_instant_filter();
     test_recursive_search();
     test_chunked_file_ops_and_progress();
+    test_ui_widgets_and_interaction();
+    test_canvas_render_single_and_dual_pane_themes();
     printf("[PASS] test_explorer\n");
     return 0;
 }

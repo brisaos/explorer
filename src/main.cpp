@@ -675,7 +675,7 @@ struct ExplorerController {
     }
 
     void toggle_language() {
-        ui::i18n().set_locale(explorer::is_spanish_locale() ? "en" : "es");
+        explorer::set_explorer_locale(explorer::is_spanish_locale() ? "en" : "es");
         if (nav_bar) nav_bar->refresh_labels();
         if (toolbar) toolbar->refresh_labels();
         if (sidebar) sidebar->rebuild_items();
@@ -1020,10 +1020,10 @@ int main(int argc, char **argv) {
         char buf[64] = {};
         ui::String p = ui::String::format("%s/locale.conf", state_dir);
         if (read_trimmed_line(p.c_str(), buf, sizeof(buf))) {
-            ui::i18n().set_locale(buf);
+            explorer::set_explorer_locale(buf);
         }
     } else if (opts.lang[0]) {
-        ui::i18n().set_locale(opts.lang);
+        explorer::set_explorer_locale(opts.lang);
     }
 
     if (opts.theme == ui::ThemeMode::HighContrast) {
@@ -1342,7 +1342,7 @@ int main(int argc, char **argv) {
             const char *cur_p = ctl.active_pane() ? ctl.active_pane()->current_path().c_str() : "/";
             printf("[READY] explorer theme=%s lang=%s size=%dx%d phys=%dx%d scale=%u%% dual=%d "
                    "path=%s\n",
-                   theme_mode_name(ui::active_theme_mode()), ui::i18n().current_locale(),
+                   theme_mode_name(ui::active_theme_mode()), explorer::explorer_locale(),
                    ctl.win->width(), ctl.win->height(), ctl.win->phys_width(),
                    ctl.win->phys_height(), static_cast<unsigned>(sc), ctl.dual_pane ? 1 : 0, cur_p);
             fflush(stdout);

@@ -12,13 +12,28 @@ namespace explorer {
 
 namespace {
 
+bool g_has_locale_override = false;
+bool g_override_spanish = false;
+
 bool pt_in(gfx::Rect r, int32_t x, int32_t y) {
     return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 }
 
 } // namespace
 
+void set_explorer_locale(const char *lang) {
+    if (!lang || !lang[0]) return;
+    ui::i18n().set_locale(lang);
+    g_has_locale_override = true;
+    g_override_spanish = (strncmp(lang, "es", 2) == 0 || strncmp(lang, "ES", 2) == 0);
+}
+
+const char *explorer_locale() {
+    return is_spanish_locale() ? "es" : "en";
+}
+
 bool is_spanish_locale() {
+    if (g_has_locale_override) return g_override_spanish;
     return strncmp(ui::i18n().current_locale(), "es", 2) == 0;
 }
 

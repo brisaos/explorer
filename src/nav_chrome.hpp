@@ -10,7 +10,9 @@
 
 namespace explorer {
 
-/* Lightweight bilingual (en/es) helper backed by ui::i18n().current_locale(). */
+/* Lightweight bilingual (en/es) helper backed by ui::i18n() with standalone fallback. */
+void set_explorer_locale(const char *lang);
+const char *explorer_locale();
 bool is_spanish_locale();
 const char *loc_str(const char *en, const char *es);
 
