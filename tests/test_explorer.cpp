@@ -1,3 +1,4 @@
+#include "drives.hpp"
 #include "fs_model.hpp"
 #include "trash.hpp"
 
@@ -175,12 +176,64 @@ void test_trash_manager() {
     assert(explorer::remove_recursive(work_dir, &err));
 }
 
+void test_drives_discovery() {
+    assert(explorer::unescape_mount_field("/media/USB\\040Stick") == "/media/USB Stick");
+    assert(explorer::unescape_mount_field("/media/A\\134B") == "/media/A\\B");
+
+    char mock_path[] = "/tmp/brisa-mounts-XXXXXX";
+    int fd = mkstemp(mock_path);
+    assert(fd >= 0);
+    const char *mock_mounts =
+        "rootfs / rootfs rw 0 0\n"
+        "/dev/vda2 / ext4 rw,relatime,errors=remount-ro 0 0\n"
+        "proc /proc proc rw,nosuid,nodev,noexec 0 0\n"
+        "sysfs /sys sysfs rw 0 0\n"
+        "devpts /dev/pts devpts rw 0 0\n"
+        "tmpfs /tmp tmpfs rw 0 0\n"
+        "/dev/sda1 /media/USB\\040Stick vfat rw,nosuid,nodev 0 0\n"
+        "/dev/sdb1 /media/BACKUP ext4 ro,nosuid,nodev 0 0\n";
+    ssize_t len = static_cast<ssize_t>(strlen(mock_mounts));
+    assert(write(fd, mock_mounts, static_cast<size_t>(len)) == len);
+    close(fd);
+
+    ui::Vec<explorer::DriveInfo> drives;
+    assert(explorer::list_drives(&drives, mock_path, "/media", false));
+    assert(drives.size() == 3);
+
+    assert(drives[0].mount_point == "/");
+    assert(drives[0].device == "/dev/vda2");
+    assert(drives[0].fs_type == "ext4");
+    assert(!drives[0].removable);
+    assert(!drives[0].read_only); /* errors=remount-ro must not trigger read_only */
+
+    assert(drives[1].mount_point == "/media/USB Stick");
+    assert(drives[1].name == "USB Stick");
+    assert(drives[1].fs_type == "vfat");
+    assert(drives[1].removable && !drives[1].read_only);
+
+    assert(drives[2].mount_point == "/media/BACKUP");
+    assert(drives[2].name == "BACKUP");
+    assert(drives[2].removable && drives[2].read_only);
+
+    uint64_t total = 0, free_b = 0, used_b = 0;
+    assert(explorer::query_disk_space("/tmp", &total, &free_b, &used_b));
+    assert(total > 0);
+
+    ui::String err;
+    assert(!explorer::unmount_drive("/", &err));
+    assert(!err.empty());
+    assert(!explorer::unmount_drive("/media", &err));
+
+    unlink(mock_path);
+}
+
 } // namespace
 
 int main() {
     test_paths_and_formatting();
     test_read_and_sort_directory();
     test_trash_manager();
+    test_drives_discovery();
     printf("[PASS] test_explorer\n");
     return 0;
 }
