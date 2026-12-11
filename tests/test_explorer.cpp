@@ -1,5 +1,6 @@
 #include "assoc.hpp"
 #include "drives.hpp"
+#include "file_ops.hpp"
 #include "fs_model.hpp"
 #include "search.hpp"
 #include "trash.hpp"
@@ -400,6 +401,105 @@ void test_recursive_search() {
     assert(explorer::remove_recursive(root_dir, &err));
 }
 
+void test_chunked_file_ops_and_progress() {
+    char root[] = "/tmp/brisa-ops-XXXXXX";
+    assert(mkdtemp(root) != nullptr);
+
+    ui::String dir_a, dir_b, err;
+    assert(explorer::create_folder(root, "dir_a", &dir_a, &err));
+    assert(explorer::create_folder(root, "dir_b", &dir_b, &err));
+    /* Invalid folder names rejected. */
+    assert(!explorer::create_folder(root, "bad/name", nullptr, &err));
+    assert(!explorer::create_folder(root, "..", nullptr, &err));
+
+    ui::String src_file = explorer::join_path(dir_a.c_str(), "big.bin");
+    assert(write_bytes(src_file.c_str(), 10000));
+
+    /* Rename entry. */
+    ui::String renamed;
+    assert(explorer::rename_entry(src_file.c_str(), "payload.bin", &renamed, &err));
+    assert(access(src_file.c_str(), F_OK) != 0 && access(renamed.c_str(), F_OK) == 0);
+
+    /* Chunked async copy via EventLoop (2048 B chunks -> multiple progress updates). */
+    ui::EventLoop loop;
+    explorer::FileOpQueue q;
+    q.set_chunk_bytes(2048);
+    ui::Vec<ui::String> srcs;
+    srcs.push_back(renamed);
+
+    size_t progress_calls = 0;
+    bool finished = false;
+    explorer::OpProgress final_p;
+    q.on_progress = [&](const explorer::OpProgress &p) {
+        progress_calls++;
+        assert(p.bytes_done <= p.bytes_total);
+    };
+    q.on_finished = [&](const explorer::OpProgress &p) {
+        finished = true;
+        final_p = p;
+        loop.quit(0);
+    };
+
+    assert(q.start(explorer::OpKind::Copy, srcs, dir_b.c_str(), nullptr, &loop));
+    loop.run();
+
+    assert(finished && !final_p.failed && !final_p.cancelled);
+    assert(progress_calls >= 5);
+    assert(final_p.bytes_done == 10000 && final_p.bytes_total == 10000);
+    ui::String copied = explorer::join_path(dir_b.c_str(), "payload.bin");
+    struct stat st{};
+    assert(stat(copied.c_str(), &st) == 0 && st.st_size == 10000);
+
+    /* Copying into the same dir creates non-clobbering "(copy)" file. */
+    explorer::FileOpQueue q_dup;
+    assert(q_dup.start(explorer::OpKind::Copy, srcs, dir_a.c_str(), nullptr, nullptr));
+    while (q_dup.step_chunk()) {
+    }
+    ui::String dup_file = explorer::join_path(dir_a.c_str(), "payload (copy).bin");
+    assert(access(dup_file.c_str(), F_OK) == 0);
+
+    /* Refuse copying folder into itself. */
+    ui::Vec<ui::String> self_src;
+    self_src.push_back(dir_a);
+    explorer::FileOpQueue q_self;
+    assert(!q_self.start(explorer::OpKind::Copy, self_src, dir_a.c_str(), nullptr, nullptr));
+
+    /* Force cross-device chunked move (copy + delete source). */
+    ui::String dir_c;
+    assert(explorer::create_folder(root, "dir_c", &dir_c, &err));
+    ui::Vec<ui::String> mv_srcs;
+    mv_srcs.push_back(dup_file);
+    explorer::FileOpQueue q_mv;
+    q_mv.set_force_chunked_move(true);
+    q_mv.set_chunk_bytes(4096);
+    assert(q_mv.start(explorer::OpKind::Move, mv_srcs, dir_c.c_str(), nullptr, nullptr));
+    while (q_mv.step_chunk()) {
+    }
+    assert(!q_mv.progress().failed);
+    assert(access(dup_file.c_str(), F_OK) != 0);
+    assert(access(explorer::join_path(dir_c.c_str(), "payload (copy).bin").c_str(), F_OK) == 0);
+
+    /* Cancellation halfway through a chunked copy unlinks partial target cleanly. */
+    explorer::FileOpQueue q_cancel;
+    q_cancel.set_chunk_bytes(1024);
+    assert(q_cancel.start(explorer::OpKind::Copy, srcs, dir_c.c_str(), nullptr, nullptr));
+    assert(q_cancel.step_chunk());
+    q_cancel.cancel();
+    assert(q_cancel.progress().cancelled && !q_cancel.active());
+    assert(access(explorer::join_path(dir_c.c_str(), "payload.bin").c_str(), F_OK) != 0);
+
+    /* Chunked recursive Delete removes dir_b cleanly. */
+    ui::Vec<ui::String> del_srcs;
+    del_srcs.push_back(dir_b);
+    explorer::FileOpQueue q_del;
+    assert(q_del.start(explorer::OpKind::Delete, del_srcs, nullptr, nullptr, nullptr));
+    while (q_del.step_chunk()) {
+    }
+    assert(!q_del.progress().failed && access(dir_b.c_str(), F_OK) != 0);
+
+    assert(explorer::remove_recursive(root, &err));
+}
+
 } // namespace
 
 int main() {
@@ -410,6 +510,7 @@ int main() {
     test_app_associations();
     test_instant_filter();
     test_recursive_search();
+    test_chunked_file_ops_and_progress();
     printf("[PASS] test_explorer\n");
     return 0;
 }
