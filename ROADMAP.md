@@ -1,0 +1,40 @@
+# Brisa Files (`explorer`) — Roadmap
+
+Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built with `libui.a` and static `musl-gcc`.
+
+- **Display name:** `Brisa Files`
+- **Binary / App ID:** `/bin/explorer` (`org.brisa.explorer`)
+- **Design goals:** Fast directory navigation, dual-pane workflow, instant + recursive search, Fluent Windows 11-inspired UI (Mica, Light/Dark/High Contrast), and minimal RAM / ~0% idle CPU.
+
+---
+
+## Architecture & Performance Principles
+
+1. **Virtualized viewport rendering:** Directories with thousands of entries hold only a compact `Vec<DirEntry>` and paint/hit-test only the visible rows or grid tiles in the viewport (no `ui::Widget` allocation per file).
+2. **Non-blocking incremental search & file operations:** Recursive search and chunked copy/move/delete execute via `ui::EventLoop::post_idle` batches so the UI remains responsive and operations can be cancelled immediately.
+3. **~0% idle CPU:** No background polling timers when idle; refreshes happen on navigation, explicit refresh (`F5`), completed file operations, or `/media` mount changes.
+
+---
+
+## Milestones
+
+### Stage 1 — Filesystem Model, Trash, Associations & Drives
+- [ ] **1.1** Directory listing (`opendir`/`readdir` + `lstat`), metadata formatting, directory-first sorting (Name, Size, Type, Modified; ascending/descending), and hidden files toggle (`Ctrl+H`).
+- [ ] **1.2** XDG-style Trash (`$HOME/.local/share/Trash/{files,info}` with `/tmp/.brisa-trash` fallback): `.trashinfo` metadata (original path + deletion date), move to trash, restore, and empty trash.
+- [ ] **1.3** Removable drives & mount discovery (`/proc/mounts` + `/media/*` from `devd`), `statvfs` free/used capacity reporting, and safe unmount (`umount2`).
+- [ ] **1.4** `.app` file associations (`/usr/share/apps/*.app`): launch matching apps (`bterm`, editor, image viewer, etc.) via `fork` + `exec` with `%f` expansion and fallback by extension.
+
+### Stage 2 — Fast Search & Progress-Tracked File Operations
+- [ ] **2.1** Instant in-folder filter (`Ctrl+F`) as you type with zero extra disk I/O.
+- [ ] **2.2** Non-blocking recursive subtree search (case-insensitive substring / `*` glob) running in cancellable `EventLoop` batches, displaying relative paths and opening results in place.
+- [ ] **2.3** Chunked non-blocking copy, move (including cross-filesystem `EXDEV` fallback), rename (`F2`), new folder (`Ctrl+Shift+N`), and delete queue with a Fluent modal progress dialog (`ui::ProgressBar`, active file, item/byte counts, Cancel button) and real error reporting.
+
+### Stage 3 — Fluent UI: Dual Pane, Tabs, Breadcrumbs & Views
+- [ ] **3.1** Mica window backdrop, top tab bar (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`), Back / Forward / Up (`Alt+Left/Right/Up`), Refresh (`F5`), clickable Breadcrumbs + editable path bar (`Ctrl+L`), and integrated search box.
+- [ ] **3.2** Navigation sidebar: Quick Access (*Home*, *Root*, *Tmp*, *Trash*) + *Drives* section with capacity indicator and eject button for removable media.
+- [ ] **3.3** Single and Dual-Pane split view (`F3`, `Tab` to switch active pane), toolbar + pane-to-pane Copy (`F5`) and Move (`F6`) actions, Details list view (sortable column headers) and Icons grid view, multi-selection (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`), and right-click context menu.
+- [ ] **3.4** Status bar (item count, selection count/size, free disk space), Light / Dark / High Contrast themes, keyboard accessibility, and English/Spanish (`en`/`es`) localization.
+
+### Stage 4 — Verification & OS Integration
+- [ ] **4.1** Host unit tests (`tests/test_explorer.cpp`): listing/sorting, breadcrumbs, instant & recursive search, copy/move/rename/cross-fs operations, Trash + restore, `.app` associations, and Light/Dark single & dual-pane canvas rendering.
+- [ ] **4.2** BrisaOS integration (`share/apps/explorer.app`, `Makefile` with `install`/`unit-test`/`check`) and headless QEMU test (`scripts/test-explorer.sh`) verifying Light/Dark screenshots, dual-pane toggle (`F3`), folder creation + search, and `Alt+F4` clean exit.
