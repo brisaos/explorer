@@ -18,6 +18,10 @@ bool pt_in_r(gfx::Rect r, int32_t x, int32_t y) {
     return r.w > 0 && r.h > 0 && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
 }
 
+char lower_ascii(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
 const char *basename_ptr(const char *path) {
     if (!path || !path[0]) return "";
     const char *slash = strrchr(path, '/');
@@ -258,7 +262,8 @@ FilePane::FilePane()
       hovered_idx_(-1),
       hovered_col_(-1),
       scroll_y_(0),
-      vscroll_(nullptr) {
+      vscroll_(nullptr),
+      quick_time_(0) {
     focusable_ = true;
 
     vscroll_ = new ui::ScrollBar(ui::Orientation::Vertical);
@@ -317,6 +322,7 @@ bool FilePane::navigate(const char *path, bool push_history) {
     mode_ = PaneMode::Directory;
     current_path_ = ui::move(norm);
     filter_query_.clear();
+    quick_buf_.clear();
     cursor_idx_ = -1;
     anchor_idx_ = -1;
     bool ok = load_directory();
@@ -1045,6 +1051,62 @@ const char *FilePane::icon_for_entry(bool is_dir, const char *ext, uint32_t mode
     return "file";
 }
 
+bool FilePane::cursor_entry(ui::String *path, bool *is_dir) const {
+    if (cursor_idx_ < 0 || static_cast<size_t>(cursor_idx_) >= visible_count()) return false;
+    size_t i = static_cast<size_t>(cursor_idx_);
+    if (mode_ == PaneMode::Directory) {
+        const FileEntry &e = all_entries_[visible_indices_[i]];
+        *path = e.full_path;
+        *is_dir = e.is_dir;
+    } else if (mode_ == PaneMode::Search) {
+        *path = search_.results()[i].entry.full_path;
+        *is_dir = search_.results()[i].entry.is_dir;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void FilePane::activate_cursor() {
+    activate_index(cursor_idx_);
+}
+
+const char *FilePane::row_name(size_t idx) const {
+    if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[idx]].name.c_str();
+    if (mode_ == PaneMode::Search) return search_.results()[idx].entry.name.c_str();
+    return basename_ptr(trash_items_[trash_visible_[idx]].original_path.c_str());
+}
+
+/* Total Commander quick search: printable keys build a prefix (reset after 1 s idle)
+ * and move the cursor to the first name starting with it, case-insensitively. */
+bool FilePane::quick_search_key(const ui::KeyEvent &ev) {
+    if (ev.utf8_len == 0 || static_cast<unsigned char>(ev.utf8[0]) < 0x21 || ev.utf8[0] == 0x7f) {
+        return false;
+    }
+    if (ev.time_ms - quick_time_ > 1000u) quick_buf_.clear();
+    quick_time_ = ev.time_ms;
+    ui::String next = quick_buf_;
+    next.append(ev.utf8, ev.utf8_len);
+
+    size_t n = visible_count();
+    for (size_t i = 0; i < n; i++) {
+        if (row_is_parent(i)) continue;
+        const char *name = row_name(i);
+        size_t k = 0;
+        while (k < next.size() && name[k] &&
+               lower_ascii(name[k]) == lower_ascii(next[k])) {
+            k++;
+        }
+        if (k == next.size()) {
+            quick_buf_ = ui::move(next);
+            move_cursor(static_cast<int32_t>(i), false);
+            return true;
+        }
+    }
+    invalidate(); /* no match: keep the previous prefix */
+    return true;
+}
+
 void FilePane::activate_index(int32_t idx) {
     if (idx < 0 || static_cast<size_t>(idx) >= visible_count()) return;
     if (mode_ == PaneMode::Trash) {
@@ -1138,6 +1200,13 @@ void FilePane::paint(ui::PaintContext &ctx) {
             ctx.draw_text(*fc, fr.x + 10, fr.y + (fr.h - lh_c) / 2, ft.c_str(),
                           marked_count() > 0 ? th.accent : th.text_secondary);
             ctx.pop_clip();
+        }
+        if (!quick_buf_.empty() && fc && fc->valid()) {
+            ui::String qs = ui::String::format("%s %s", loc_str("Go to", "Ir a"), quick_buf_.c_str());
+            gfx::TextMetrics qm = ui::fonts().measure_style(ui::TextStyle::Caption, qs.c_str());
+            gfx::Rect pill{fr.x + fr.w - qm.width - 28, fr.y + 3, qm.width + 18, fr.h - 6};
+            ctx.fill_rounded_rect(pill, pill.h / 2, th.accent);
+            ctx.draw_text(*fc, pill.x + 9, fr.y + (fr.h - lh_c) / 2, qs.c_str(), th.text_on_accent);
         }
         /* Header and footer fills cover the card's rounded border: trace it again. */
         ctx.stroke_rounded_rect(bounds_, th.radius_card, th.border_width, border_col);
@@ -1616,6 +1685,12 @@ bool FilePane::on_key(const ui::KeyEvent &ev) {
         return true;
     }
 
+    if (ev.keycode == KEY_ESC && !quick_buf_.empty()) {
+        quick_buf_.clear();
+        invalidate();
+        return true;
+    }
+
     /* Total Commander marking keys. */
     if (ev.keycode == KEY_INSERT) {
         toggle_mark(cur);
@@ -1638,6 +1713,9 @@ bool FilePane::on_key(const ui::KeyEvent &ev) {
         invert_marks();
         return true;
     }
+
+    bool alt = (ev.modifiers & ui::MOD_ALT) != 0;
+    if (!ctrl && !alt && quick_search_key(ev)) return true;
 
     return false;
 }

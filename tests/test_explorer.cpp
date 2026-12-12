@@ -585,6 +585,25 @@ void test_ui_widgets_and_interaction() {
     assert(press(KEY_KPASTERISK) && pane->marked_count() == 2);
     assert(pane->is_selected(3) && pane->is_selected(4) && !pane->is_selected(1));
     assert(!pane->is_selected(0)); /* ".." cannot be marked */
+
+    /* Quick search: typed letters jump to the first matching name; a prefix with no
+     * match keeps the previous one; Esc clears it. */
+    auto type_char = [&](char c) {
+        ui::KeyEvent k;
+        k.kind = ui::KeyEventKind::Down;
+        k.keycode = KEY_R; /* any letter key: quick search reads utf8 */
+        k.utf8[0] = c;
+        k.utf8_len = 1;
+        return pane_host.dispatch_key(k);
+    };
+    assert(type_char('R') && pane->cursor_index() == 4 && pane->quick_search() == "R");
+    assert(type_char('z') && pane->cursor_index() == 4 && pane->quick_search() == "R");
+    assert(press(KEY_ESC) && pane->quick_search().empty());
+    assert(type_char('b') && pane->cursor_index() == 2);
+    ui::String cur_path;
+    bool cur_dir = false;
+    assert(pane->cursor_entry(&cur_path, &cur_dir) && cur_dir && cur_path == sub_b);
+    assert(press(KEY_ESC));
     assert(press(KEY_KPMINUS) && pane->marked_count() == 0);
 
     /* Select single item (alpha_dir at index 1, after "..") and press Enter to open it */

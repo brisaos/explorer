@@ -151,6 +151,11 @@ class FilePane : public ui::Widget {
     ui::String first_selected_name() const;
     bool first_selected_is_dir() const;
     int32_t cursor_index() const { return cursor_idx_; }
+    /* Path of the row under the cursor (the parent folder for ".."); false if none. */
+    bool cursor_entry(ui::String *path, bool *is_dir) const;
+    void activate_cursor();
+    /* Prefix typed for Total Commander quick search (letters jump to matching names). */
+    const ui::String &quick_search() const { return quick_buf_; }
 
     /* Content queries. visible_count() counts rows, including the ".." row;
      * item_count() counts real entries only. */
@@ -203,6 +208,8 @@ class FilePane : public ui::Widget {
     void move_cursor(int32_t target, bool extend_marks);
     void push_current_history();
     void activate_index(int32_t idx);
+    bool quick_search_key(const ui::KeyEvent &ev);
+    const char *row_name(size_t idx) const;
 
     gfx::Rect dual_bar_rect() const;
     gfx::Rect footer_rect() const;
@@ -258,6 +265,9 @@ class FilePane : public ui::Widget {
     int32_t scroll_y_;
 
     ui::ScrollBar *vscroll_;
+
+    ui::String quick_buf_;
+    uint32_t quick_time_;
 };
 
 } // namespace explorer

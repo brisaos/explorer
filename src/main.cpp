@@ -354,6 +354,33 @@ struct ExplorerController {
         }
     }
 
+    /* Ctrl+U: exchanges the left and right panels (folders and histories). */
+    void swap_panels() {
+        if (!dual_pane || active_tab < 0 || static_cast<size_t>(active_tab) >= tabs.size()) return;
+        TabState &t = tabs[static_cast<size_t>(active_tab)];
+        explorer::FilePane *tmp = t.left;
+        t.left = t.right;
+        t.right = tmp;
+        wire_pane(t.left, false);
+        wire_pane(t.right, true);
+        mount_active_tab();
+        sync_ui();
+        if (explorer::FilePane *p = active_pane()) host.set_focus(p, false);
+    }
+
+    /* Ctrl+Left/Right: shows the folder under the cursor (or the current folder)
+     * in the left or right panel. */
+    void open_in_side(bool right) {
+        if (!dual_pane || active_tab < 0 || static_cast<size_t>(active_tab) >= tabs.size()) return;
+        explorer::FilePane *src = active_pane();
+        if (!src || src->is_trash_view()) return;
+        TabState &t = tabs[static_cast<size_t>(active_tab)];
+        ui::String path;
+        bool is_dir = false;
+        if (!src->cursor_entry(&path, &is_dir) || !is_dir) path = src->current_path();
+        (right ? t.right : t.left)->navigate(path.c_str(), true);
+    }
+
     void toggle_view_mode() {
         view_mode = (view_mode == explorer::ViewMode::Details) ? explorer::ViewMode::Icons
                                                                : explorer::ViewMode::Details;
@@ -932,6 +959,13 @@ struct ExplorerController {
             if (nav_bar) nav_bar->focus_search();
             return true;
         }
+        if (alt && !ctrl && ev.keycode == KEY_F7) {
+            if (nav_bar) {
+                nav_bar->set_recursive_mode(true);
+                nav_bar->focus_search();
+            }
+            return true;
+        }
         if (ctrl && shift && !alt && ev.keycode == KEY_D) {
             toggle_dual_pane();
             return true;
@@ -979,6 +1013,31 @@ struct ExplorerController {
 
         if (text_input_focused()) {
             return false;
+        }
+
+        /* Total Commander panel commands. */
+        if (ctrl && !alt && !shift && ev.keycode == KEY_U) {
+            swap_panels();
+            return true;
+        }
+        if (ctrl && !alt && !shift && (ev.keycode == KEY_LEFT || ev.keycode == KEY_RIGHT)) {
+            open_in_side(ev.keycode == KEY_RIGHT);
+            return true;
+        }
+        if (ctrl && !alt && ev.keycode == KEY_BACKSLASH) {
+            if (explorer::FilePane *p = active_pane()) p->navigate("/", true);
+            return true;
+        }
+        if (ctrl && !alt && ev.keycode == KEY_PAGEUP) {
+            if (explorer::FilePane *p = active_pane()) p->go_up();
+            return true;
+        }
+        if (ctrl && !alt && ev.keycode == KEY_PAGEDOWN) {
+            explorer::FilePane *p = active_pane();
+            ui::String path;
+            bool is_dir = false;
+            if (p && p->cursor_entry(&path, &is_dir) && is_dir) p->activate_cursor();
+            return true;
         }
 
         if (!ctrl && !alt && !shift && ev.keycode == KEY_TAB && dual_pane) {
