@@ -131,11 +131,17 @@ class FilePane : public ui::Widget {
     bool active_pane() const { return active_pane_; }
     bool dual_pane_mode() const { return dual_pane_mode_; }
 
-    /* Selection helpers. */
+    /* Selection helpers (Total Commander model): the cursor and the marks are independent.
+     * Marked items are the operation targets; with no marks, the item under the cursor is.
+     * selected_* below always return these effective targets.
+     */
     void clear_selection();
     void select_all();
     void select_single(int32_t idx);
+    void toggle_mark(int32_t idx);
+    void invert_marks();
     bool is_selected(size_t idx) const;
+    size_t marked_count() const;
     size_t selected_count() const;
     uint64_t selected_bytes() const;
     void selected_paths(ui::Vec<ui::String> *out) const;
@@ -185,6 +191,8 @@ class FilePane : public ui::Widget {
 
     void rebuild_visible();
     void resize_selection(size_t count);
+    bool is_target(size_t idx, bool any_marked) const;
+    void move_cursor(int32_t target, bool extend_marks);
     void push_current_history();
     void activate_index(int32_t idx);
 

@@ -553,7 +553,9 @@ void FilePane::resize_selection(size_t count) {
         cursor_idx_ = -1;
         anchor_idx_ = -1;
     } else {
-        if (cursor_idx_ >= static_cast<int32_t>(count)) {
+        if (cursor_idx_ < 0) {
+            cursor_idx_ = 0;
+        } else if (cursor_idx_ >= static_cast<int32_t>(count)) {
             cursor_idx_ = static_cast<int32_t>(count) - 1;
         }
         if (anchor_idx_ >= static_cast<int32_t>(count)) {
@@ -585,6 +587,7 @@ void FilePane::select_all() {
     if (on_state_changed) on_state_changed();
 }
 
+/* Moves the cursor to idx and clears all marks, so idx becomes the only target. */
 void FilePane::select_single(int32_t idx) {
     size_t n = visible_count();
     if (selected_.size() != n) resize_selection(n);
@@ -592,10 +595,28 @@ void FilePane::select_single(int32_t idx) {
         selected_[i] = 0;
     }
     if (idx >= 0 && static_cast<size_t>(idx) < n) {
-        selected_[static_cast<size_t>(idx)] = 1;
         cursor_idx_ = idx;
         anchor_idx_ = idx;
         ensure_index_visible(idx);
+    }
+    invalidate();
+    if (on_state_changed) on_state_changed();
+}
+
+void FilePane::toggle_mark(int32_t idx) {
+    size_t n = visible_count();
+    if (selected_.size() != n) resize_selection(n);
+    if (idx < 0 || static_cast<size_t>(idx) >= n) return;
+    selected_[static_cast<size_t>(idx)] ^= 1;
+    invalidate();
+    if (on_state_changed) on_state_changed();
+}
+
+void FilePane::invert_marks() {
+    size_t n = visible_count();
+    if (selected_.size() != n) resize_selection(n);
+    for (size_t i = 0; i < n; i++) {
+        selected_[i] ^= 1;
     }
     invalidate();
     if (on_state_changed) on_state_changed();
@@ -605,7 +626,7 @@ bool FilePane::is_selected(size_t idx) const {
     return idx < selected_.size() && selected_[idx] != 0;
 }
 
-size_t FilePane::selected_count() const {
+size_t FilePane::marked_count() const {
     size_t c = 0;
     for (size_t i = 0; i < selected_.size(); i++) {
         if (selected_[i]) c++;
@@ -613,11 +634,40 @@ size_t FilePane::selected_count() const {
     return c;
 }
 
+bool FilePane::is_target(size_t idx, bool any_marked) const {
+    if (any_marked) return is_selected(idx);
+    return cursor_idx_ >= 0 && idx == static_cast<size_t>(cursor_idx_);
+}
+
+size_t FilePane::selected_count() const {
+    size_t marks = marked_count();
+    if (marks > 0) return marks;
+    return (cursor_idx_ >= 0 && static_cast<size_t>(cursor_idx_) < visible_count()) ? 1 : 0;
+}
+
+/* Moves the cursor; with extend_marks every item passed over (inclusive) gets marked. */
+void FilePane::move_cursor(int32_t target, bool extend_marks) {
+    size_t n = visible_count();
+    if (n == 0 || target < 0 || static_cast<size_t>(target) >= n) return;
+    if (selected_.size() != n) resize_selection(n);
+    if (extend_marks) {
+        int32_t from = (cursor_idx_ < 0) ? target : cursor_idx_;
+        int32_t lo = ui::min(from, target);
+        int32_t hi = ui::max(from, target);
+        for (int32_t i = lo; i <= hi; i++) selected_[static_cast<size_t>(i)] = 1;
+    }
+    cursor_idx_ = target;
+    ensure_index_visible(target);
+    invalidate();
+    if (on_state_changed) on_state_changed();
+}
+
 uint64_t FilePane::selected_bytes() const {
     uint64_t total = 0;
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) {
             const FileEntry &e = all_entries_[visible_indices_[i]];
             if (!e.is_dir) total += e.size;
@@ -636,8 +686,9 @@ void FilePane::selected_paths(ui::Vec<ui::String> *out) const {
     if (!out) return;
     out->clear();
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) {
             out->push_back(all_entries_[visible_indices_[i]].full_path);
         } else if (mode_ == PaneMode::Search) {
@@ -653,8 +704,9 @@ void FilePane::selected_trash_ids(ui::Vec<ui::String> *out) const {
     out->clear();
     if (mode_ != PaneMode::Trash) return;
     size_t n = trash_visible_.size();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (selected_[i]) {
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (is_target(i, any)) {
             out->push_back(trash_items_[trash_visible_[i]].trash_id);
         }
     }
@@ -662,8 +714,9 @@ void FilePane::selected_trash_ids(ui::Vec<ui::String> *out) const {
 
 ui::String FilePane::first_selected_path() const {
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[i]].full_path;
         if (mode_ == PaneMode::Search) return search_.results()[i].entry.full_path;
         return trash_items_[trash_visible_[i]].files_path;
@@ -673,8 +726,9 @@ ui::String FilePane::first_selected_path() const {
 
 ui::String FilePane::first_selected_name() const {
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[i]].name;
         if (mode_ == PaneMode::Search) return search_.results()[i].entry.name;
         return ui::String(basename_ptr(trash_items_[trash_visible_[i]].original_path.c_str()));
@@ -684,8 +738,9 @@ ui::String FilePane::first_selected_name() const {
 
 bool FilePane::first_selected_is_dir() const {
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[i]].is_dir;
         if (mode_ == PaneMode::Search) return search_.results()[i].entry.is_dir;
         return trash_items_[trash_visible_[i]].is_dir;
@@ -1053,12 +1108,19 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
 
         bool sel = is_selected(ui_idx);
         bool hov = (i == hovered_idx_);
+        bool cur = (i == cursor_idx_);
         if (sel) {
             ctx.fill_rounded_rect(row_r, th.radius_control, th.selection_bg);
             ctx.fill_rounded_rect(gfx::Rect{row_r.x + 1, row_r.y + 5, 3, row_r.h - 10}, 2,
                                   th.accent);
+        } else if (cur && active_pane_) {
+            ctx.fill_rounded_rect(row_r, th.radius_control, th.accent_subtle);
         } else if (hov) {
             ctx.fill_rounded_rect(row_r, th.radius_control, th.ctrl_hover);
+        }
+        if (cur) {
+            ctx.stroke_rounded_rect(row_r, th.radius_control, 1,
+                                    active_pane_ ? th.accent : th.ctrl_border_strong);
         }
 
         ColumnLayout rc = compute_columns(vp.x, ry, vp.w, ROW_HEIGHT);
@@ -1105,7 +1167,7 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
 
         const char *ico = icon_for_entry(is_dir, ext_s, mode_bits);
         gfx::Color ico_col = is_dir ? th.accent : (is_hidden ? th.text_disabled : th.text_secondary);
-        gfx::Color name_col = is_hidden ? th.text_secondary : th.text_primary;
+        gfx::Color name_col = sel ? th.accent : (is_hidden ? th.text_secondary : th.text_primary);
 
         ui::icons().draw(ctx, ico, rc.name_r.x + 12, ry + (ROW_HEIGHT - 16) / 2, 16, ico_col);
 
@@ -1175,11 +1237,17 @@ void FilePane::paint_icons(ui::PaintContext &ctx, gfx::Rect vp) {
 
             bool sel = is_selected(ui_idx);
             bool hov = (idx == hovered_idx_);
+            bool cur = (idx == cursor_idx_);
             if (sel) {
                 ctx.fill_rounded_rect(tr, th.radius_card, th.selection_bg);
-                ctx.stroke_rounded_rect(tr, th.radius_card, 1, th.accent);
+            } else if (cur && active_pane_) {
+                ctx.fill_rounded_rect(tr, th.radius_card, th.accent_subtle);
             } else if (hov) {
                 ctx.fill_rounded_rect(tr, th.radius_card, th.ctrl_hover);
+            }
+            if (cur || sel) {
+                ctx.stroke_rounded_rect(tr, th.radius_card, 1,
+                                        (cur && !active_pane_) ? th.ctrl_border_strong : th.accent);
             }
 
             const char *name_s = "";
@@ -1219,7 +1287,8 @@ void FilePane::paint_icons(ui::PaintContext &ctx, gfx::Rect vp) {
                     int32_t lx = lbl_r.x + ui::max(0, (lbl_r.w - tm.width) / 2);
                     int32_t ly = lbl_r.y + ui::max(0, (lbl_r.h - lh_c) / 2);
                     ctx.draw_text(*fc, lx, ly, name_s,
-                                  is_hidden ? th.text_secondary : th.text_primary);
+                                  sel ? th.accent
+                                      : (is_hidden ? th.text_secondary : th.text_primary));
                     ctx.pop_clip();
                 }
             }
@@ -1278,23 +1347,20 @@ bool FilePane::on_pointer(const ui::PointerEvent &ev) {
             bool ctrl = (ev.modifiers & ui::MOD_CTRL) != 0;
             bool shift = (ev.modifiers & ui::MOD_SHIFT) != 0;
             if (ctrl) {
-                selected_[static_cast<size_t>(idx)] = selected_[static_cast<size_t>(idx)] ? 0 : 1;
-                cursor_idx_ = idx;
+                selected_[static_cast<size_t>(idx)] ^= 1;
                 anchor_idx_ = idx;
             } else if (shift && anchor_idx_ >= 0 && static_cast<size_t>(anchor_idx_) < n) {
-                for (size_t i = 0; i < n; i++) selected_[i] = 0;
                 int32_t lo = ui::min(anchor_idx_, idx);
                 int32_t hi = ui::max(anchor_idx_, idx);
                 for (int32_t i = lo; i <= hi; i++) {
                     selected_[static_cast<size_t>(i)] = 1;
                 }
-                cursor_idx_ = idx;
             } else {
+                /* Plain click clears marks: the item under the cursor becomes the target. */
                 for (size_t i = 0; i < n; i++) selected_[i] = 0;
-                selected_[static_cast<size_t>(idx)] = 1;
-                cursor_idx_ = idx;
                 anchor_idx_ = idx;
             }
+            cursor_idx_ = idx;
             invalidate();
             if (on_state_changed) on_state_changed();
 
@@ -1401,22 +1467,30 @@ bool FilePane::on_key(const ui::KeyEvent &ev) {
     }
 
     if (target >= 0) {
-        if (selected_.size() != n) resize_selection(n);
-        if (shift && anchor_idx_ >= 0 && anchor_idx_ <= last) {
-            for (size_t i = 0; i < n; i++) selected_[i] = 0;
-            int32_t lo = ui::min(anchor_idx_, target);
-            int32_t hi = ui::max(anchor_idx_, target);
-            for (int32_t i = lo; i <= hi; i++) selected_[static_cast<size_t>(i)] = 1;
-            cursor_idx_ = target;
-        } else {
-            for (size_t i = 0; i < n; i++) selected_[i] = 0;
-            selected_[static_cast<size_t>(target)] = 1;
-            cursor_idx_ = target;
-            anchor_idx_ = target;
-        }
-        ensure_index_visible(target);
-        invalidate();
-        if (on_state_changed) on_state_changed();
+        move_cursor(target, shift);
+        return true;
+    }
+
+    /* Total Commander marking keys. */
+    if (ev.keycode == KEY_INSERT) {
+        toggle_mark(cur);
+        move_cursor(ui::min(last, cur + 1), false);
+        return true;
+    }
+    if (ev.keycode == KEY_SPACE && !ctrl) {
+        toggle_mark(cur);
+        return true;
+    }
+    if (ev.keycode == KEY_KPPLUS) {
+        select_all();
+        return true;
+    }
+    if (ev.keycode == KEY_KPMINUS) {
+        clear_selection();
+        return true;
+    }
+    if (ev.keycode == KEY_KPASTERISK) {
+        invert_marks();
         return true;
     }
 

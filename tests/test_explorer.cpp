@@ -559,6 +559,25 @@ void test_ui_widgets_and_interaction() {
     pane->selected_paths(&sel_paths);
     assert(sel_paths.size() == 4);
 
+    /* Total Commander marking: cursor moves without marking, Insert marks and advances,
+     * Num* inverts, Num- unmarks; with no marks the cursor item is the only target. */
+    auto press = [&](uint32_t key) {
+        ui::KeyEvent k;
+        k.kind = ui::KeyEventKind::Down;
+        k.keycode = key;
+        return pane_host.dispatch_key(k);
+    };
+    assert(press(KEY_KPMINUS));
+    assert(pane->marked_count() == 0 && pane->selected_count() == 1);
+    assert(press(KEY_HOME) && pane->cursor_index() == 0);
+    assert(press(KEY_DOWN) && pane->cursor_index() == 1 && pane->marked_count() == 0);
+    assert(press(KEY_INSERT) && pane->marked_count() == 1 && pane->cursor_index() == 2);
+    assert(pane->is_selected(1) && !pane->is_selected(2));
+    assert(press(KEY_SPACE) && pane->marked_count() == 2 && pane->cursor_index() == 2);
+    assert(press(KEY_KPASTERISK) && pane->marked_count() == 2);
+    assert(pane->is_selected(0) && pane->is_selected(3) && !pane->is_selected(1));
+    assert(press(KEY_KPMINUS) && pane->marked_count() == 0);
+
     /* Select single item (alpha_dir at index 0) and press Enter to open directory */
     pane->select_single(0);
     assert(pane->selected_count() == 1 && pane->first_selected_is_dir());

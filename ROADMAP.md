@@ -38,3 +38,6 @@ Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built wi
 ### Stage 4 — Verification & OS Integration
 - [x] **4.1** Host unit tests (`tests/test_explorer.cpp`): listing/sorting, breadcrumbs, instant & recursive search, copy/move/rename/cross-fs operations, Trash + restore, `.app` associations, and Light/Dark single & dual-pane canvas rendering.
 - [x] **4.2** BrisaOS integration (`share/apps/explorer.app`, `Makefile` with `install`/`unit-test`/`check`) and headless QEMU test (`scripts/test-explorer.sh`) verifying Light/Dark screenshots, dual-pane toggle (`F3`), folder creation + search, and `Alt+F4` clean exit.
+
+### Stage 5 — Total Commander Workflow, Modern Look
+- [x] **5.1** Cursor and marks are independent (Total Commander model): arrows move the cursor without marking, `Insert` marks and advances, `Space` toggles, `Shift`+arrows mark the passed range, Numpad `+` / `-` / `*` mark all / unmark all / invert. Operations act on the marked items, or on the item under the cursor when nothing is marked. Marked names are drawn in the accent color; the cursor is an accent outline (dimmed in the inactive pane).

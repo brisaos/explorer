@@ -438,7 +438,8 @@ struct ExplorerController {
         }
 
         if (status_bar) {
-            status_bar->set_counts(p->visible_count(), p->selected_count(), p->selected_bytes());
+            size_t marks = p->marked_count();
+            status_bar->set_counts(p->visible_count(), marks, marks > 0 ? p->selected_bytes() : 0);
             status_bar->set_search_status(p->is_search_mode(), p->is_search_running(),
                                           p->visible_count(), p->search_scanned(),
                                           p->search_truncated());
