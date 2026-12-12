@@ -1,5 +1,6 @@
 #include "file_pane.hpp"
 
+#include "drives.hpp"
 #include "font_manager.hpp"
 #include "icons.hpp"
 #include "nav_chrome.hpp"
@@ -249,6 +250,9 @@ FilePane::FilePane()
       active_pane_(true),
       dual_pane_mode_(false),
       current_path_("/"),
+      disk_valid_(false),
+      disk_free_(0),
+      disk_total_(0),
       cursor_idx_(-1),
       anchor_idx_(-1),
       hovered_idx_(-1),
@@ -534,7 +538,12 @@ bool FilePane::load_directory() {
         all_entries_.insert(0, ui::move(up));
     }
     sort_with_parent_row();
+    refresh_disk_space();
     return ok;
+}
+
+void FilePane::refresh_disk_space() {
+    disk_valid_ = query_disk_space(current_path_.c_str(), &disk_total_, &disk_free_);
 }
 
 /* Sorts the real entries while keeping the ".." row pinned at the top. */
@@ -812,34 +821,91 @@ ui::String FilePane::tab_label() const {
     return bn[0] ? ui::String(bn) : current_path_;
 }
 
+ui::String FilePane::footer_text() const {
+    size_t dirs = 0, files = 0;
+    uint64_t total = 0;
+    size_t n = visible_count();
+    for (size_t i = 0; i < n; i++) {
+        if (row_is_parent(i)) continue;
+        bool is_dir = false;
+        uint64_t size = 0;
+        if (mode_ == PaneMode::Directory) {
+            const FileEntry &e = all_entries_[visible_indices_[i]];
+            is_dir = e.is_dir;
+            size = e.size;
+        } else if (mode_ == PaneMode::Search) {
+            const FileEntry &e = search_.results()[i].entry;
+            is_dir = e.is_dir;
+            size = e.size;
+        } else {
+            const TrashItem &t = trash_items_[trash_visible_[i]];
+            is_dir = t.is_dir;
+            size = t.size;
+        }
+        if (is_dir) {
+            dirs++;
+        } else {
+            files++;
+            total += size;
+        }
+    }
+    ui::String total_s = format_size(total, false);
+    size_t marks = marked_count();
+    if (marks > 0) {
+        ui::String marked_s = format_size(selected_bytes(), false);
+        return ui::String::format("%zu %s %zu %s  ·  %s %s %s", marks, loc_str("of", "de"),
+                                  dirs + files, loc_str("marked", "marcados"), marked_s.c_str(),
+                                  loc_str("of", "de"), total_s.c_str());
+    }
+    return ui::String::format("%zu %s  ·  %zu %s  ·  %s", dirs,
+                              dirs == 1 ? loc_str("folder", "carpeta")
+                                        : loc_str("folders", "carpetas"),
+                              files,
+                              files == 1 ? loc_str("file", "archivo")
+                                         : loc_str("files", "archivos"),
+                              total_s.c_str());
+}
+
 gfx::Rect FilePane::dual_bar_rect() const {
     if (!dual_pane_mode_) return gfx::Rect{bounds_.x, bounds_.y, 0, 0};
     return gfx::Rect{bounds_.x + 1, bounds_.y + 1, ui::max(0, bounds_.w - 2), DUAL_BAR_HEIGHT};
 }
 
+gfx::Rect FilePane::footer_rect() const {
+    return gfx::Rect{bounds_.x + 1, bounds_.y + bounds_.h - 1 - FOOTER_HEIGHT,
+                     ui::max(0, bounds_.w - 2), FOOTER_HEIGHT};
+}
+
+/* Top of the column header (Details) or of the item viewport (Icons). */
+int32_t FilePane::list_top() const {
+    return bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0);
+}
+
+int32_t FilePane::list_bottom() const {
+    return bounds_.y + bounds_.h - 1 - FOOTER_HEIGHT;
+}
+
 gfx::Rect FilePane::header_rect() const {
     if (view_mode_ != ViewMode::Details) return gfx::Rect{bounds_.x, bounds_.y, 0, 0};
-    int32_t top = bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0);
     int32_t sb_w = (vscroll_ && vscroll_->visible()) ? SCROLLBAR_W : 0;
-    return gfx::Rect{bounds_.x + 1, top, ui::max(0, bounds_.w - 2 - sb_w), HEADER_HEIGHT};
+    return gfx::Rect{bounds_.x + 1, list_top(), ui::max(0, bounds_.w - 2 - sb_w), HEADER_HEIGHT};
 }
 
 gfx::Rect FilePane::viewport_rect() const {
-    int32_t top = bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0) +
-                  (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
+    int32_t top = list_top() + (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
     int32_t sb_w = (vscroll_ && vscroll_->visible()) ? SCROLLBAR_W : 0;
     int32_t w = ui::max(0, bounds_.w - 2 - sb_w);
-    int32_t h = ui::max(0, (bounds_.y + bounds_.h - 1) - top);
+    int32_t h = ui::max(0, list_bottom() - top);
     return gfx::Rect{bounds_.x + 1, top, w, h};
 }
 
 FilePane::ColumnLayout FilePane::compute_columns(int32_t x, int32_t y, int32_t w,
                                                  int32_t h) const {
     ColumnLayout cl;
-    cl.show_date = (w >= 460);
-    int32_t size_w = ui::min(84, w / 4);
-    int32_t type_w = cl.show_date ? 104 : ui::min(84, w / 4);
-    int32_t date_w = cl.show_date ? 128 : 0;
+    cl.show_date = (w >= 400);
+    int32_t size_w = ui::min(80, w / 4);
+    int32_t type_w = cl.show_date ? 84 : ui::min(84, w / 4);
+    int32_t date_w = cl.show_date ? 124 : 0;
     int32_t name_w = ui::max(80, w - size_w - type_w - date_w);
 
     int32_t cx = x;
@@ -876,9 +942,8 @@ int32_t FilePane::content_height(int32_t viewport_w) const {
 
 void FilePane::sync_scrollbar() {
     if (!vscroll_) return;
-    int32_t top = bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0) +
-                  (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
-    int32_t vp_h = ui::max(1, (bounds_.y + bounds_.h - 1) - top);
+    int32_t top = list_top() + (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
+    int32_t vp_h = ui::max(1, list_bottom() - top);
     int32_t full_w = ui::max(1, bounds_.w - 2);
     int32_t ch = content_height(full_w);
     bool need_sb = (ch > vp_h);
@@ -1026,21 +1091,56 @@ void FilePane::paint(ui::PaintContext &ctx) {
     int32_t lh_c = fc ? ui::phys_to_logical(fc->line_height(), ctx.scale_120()) : 14;
     int32_t lh_b = fb ? ui::phys_to_logical(fb->line_height(), ctx.scale_120()) : 16;
 
-    /* Dual-pane compact path header bar. */
+    /* Dual-pane header: location icon, path and a free-space pill. */
     if (dual_pane_mode_) {
         gfx::Rect dr = dual_bar_rect();
         ctx.fill_rect(dr, active_pane_ ? th.accent_subtle : th.card_bg_secondary);
         if (active_pane_) {
-            ctx.fill_rect(gfx::Rect{dr.x, dr.y, dr.w, 2}, th.accent);
+            ctx.fill_rect(gfx::Rect{dr.x + 8, dr.y, ui::max(0, dr.w - 16), 2}, th.accent);
         }
         ctx.fill_rect(gfx::Rect{dr.x, dr.y + dr.h - 1, dr.w, 1}, th.divider);
-        if (fc && fc->valid() && ctx.push_clip(gfx::Rect{dr.x + 8, dr.y, ui::max(0, dr.w - 16), dr.h})) {
+        gfx::Color fg = active_pane_ ? th.accent : th.text_secondary;
+        const char *ico = (mode_ == PaneMode::Trash)    ? "warning"
+                          : (mode_ == PaneMode::Search) ? "search"
+                                                        : "folder";
+        ui::icons().draw(ctx, ico, dr.x + 10, dr.y + (dr.h - 14) / 2, 14, fg);
+
+        int32_t pill_x = dr.x + dr.w;
+        if (fc && fc->valid() && disk_valid_ && mode_ != PaneMode::Trash) {
+            ui::String free_s = ui::String::format(
+                "%s %s", format_size(disk_free_, false).c_str(), loc_str("free", "libres"));
+            gfx::TextMetrics fm = ui::fonts().measure_style(ui::TextStyle::Caption, free_s.c_str());
+            gfx::Rect pill{dr.x + dr.w - fm.width - 26, dr.y + 5, fm.width + 18, dr.h - 10};
+            if (pill.x > dr.x + 120) {
+                ctx.fill_rounded_rect(pill, pill.h / 2, th.card_bg);
+                ctx.stroke_rounded_rect(pill, pill.h / 2, 1, th.ctrl_border);
+                ctx.draw_text(*fc, pill.x + 9, dr.y + (dr.h - lh_c) / 2, free_s.c_str(),
+                              th.text_secondary);
+                pill_x = pill.x;
+            }
+        }
+        if (fc && fc->valid() &&
+            ctx.push_clip(gfx::Rect{dr.x + 30, dr.y, ui::max(0, pill_x - dr.x - 38), dr.h})) {
             const char *lbl = (mode_ == PaneMode::Trash) ? loc_str("Trash", "Papelera")
                                                          : current_path_.c_str();
-            ctx.draw_text(*fc, dr.x + 8, dr.y + (dr.h - lh_c) / 2, lbl,
-                          active_pane_ ? th.accent : th.text_secondary);
+            ctx.draw_text(*fc, dr.x + 30, dr.y + (dr.h - lh_c) / 2, lbl, fg);
             ctx.pop_clip();
         }
+    }
+
+    /* Footer: folder/file counts and sizes, or the marked summary. */
+    {
+        gfx::Rect fr = footer_rect();
+        ctx.fill_rect(fr, th.card_bg_secondary);
+        ctx.fill_rect(gfx::Rect{fr.x, fr.y, fr.w, 1}, th.divider);
+        if (fc && fc->valid() && ctx.push_clip(gfx::Rect{fr.x + 10, fr.y, ui::max(0, fr.w - 20), fr.h})) {
+            ui::String ft = footer_text();
+            ctx.draw_text(*fc, fr.x + 10, fr.y + (fr.h - lh_c) / 2, ft.c_str(),
+                          marked_count() > 0 ? th.accent : th.text_secondary);
+            ctx.pop_clip();
+        }
+        /* Header and footer fills cover the card's rounded border: trace it again. */
+        ctx.stroke_rounded_rect(bounds_, th.radius_card, th.border_width, border_col);
     }
 
     gfx::Rect vp = viewport_rect();
@@ -1184,9 +1284,7 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
             is_hidden = e.is_hidden;
             ext_s = e.ext.c_str();
             mode_bits = e.mode;
-            if (e.is_parent) {
-                type_s = loc_str("Parent folder", "Carpeta superior");
-            } else {
+            if (!e.is_parent) {
                 if (hc.show_date) date_s = format_mtime(e.mtime);
                 char tbuf[32];
                 format_type_label(e, tbuf, sizeof(tbuf));

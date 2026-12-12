@@ -541,6 +541,8 @@ void test_ui_widgets_and_interaction() {
     assert(pane->visible_count() == 5 && pane->item_count() == 4);
     assert(pane->row_is_parent(0) && pane->cursor_index() == 0);
     assert(pane->selected_count() == 0); /* ".." is never an operation target */
+    assert(strstr(pane->footer_text().c_str(), "2 folders") != nullptr);
+    assert(strstr(pane->footer_text().c_str(), "2 files") != nullptr);
     assert(pane->tab_label() != "");
 
     /* Live zero-I/O filter */
@@ -558,6 +560,7 @@ void test_ui_widgets_and_interaction() {
     assert(pane_host.dispatch_key(k_all));
     assert(pane->selected_count() == 4);
     assert(pane->selected_bytes() == 1600);
+    assert(strstr(pane->footer_text().c_str(), "4 of 4 marked") != nullptr);
 
     ui::Vec<ui::String> sel_paths;
     pane->selected_paths(&sel_paths);

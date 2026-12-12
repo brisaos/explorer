@@ -78,7 +78,8 @@ class ActionToolbar : public ui::Row {
  */
 class FilePane : public ui::Widget {
   public:
-    static constexpr int32_t DUAL_BAR_HEIGHT = 24;
+    static constexpr int32_t DUAL_BAR_HEIGHT = 28;
+    static constexpr int32_t FOOTER_HEIGHT = 24;
     static constexpr int32_t HEADER_HEIGHT = 28;
     static constexpr int32_t ROW_HEIGHT = 30;
     static constexpr int32_t TILE_W = 104;
@@ -160,6 +161,8 @@ class FilePane : public ui::Widget {
     const ui::String &current_path() const { return current_path_; }
     const ui::String &error_text() const { return error_text_; }
     ui::String tab_label() const;
+    /* Total Commander-style summary shown in the pane footer. */
+    ui::String footer_text() const;
 
     /* Widget overrides. */
     ui::Size measure(ui::Size available) override;
@@ -202,6 +205,10 @@ class FilePane : public ui::Widget {
     void activate_index(int32_t idx);
 
     gfx::Rect dual_bar_rect() const;
+    gfx::Rect footer_rect() const;
+    int32_t list_top() const;
+    int32_t list_bottom() const;
+    void refresh_disk_space();
     gfx::Rect header_rect() const;
     gfx::Rect viewport_rect() const;
     ColumnLayout compute_columns(int32_t x, int32_t y, int32_t w, int32_t h) const;
@@ -227,6 +234,10 @@ class FilePane : public ui::Widget {
     ui::String current_path_;
     ui::String filter_query_;
     ui::String error_text_;
+
+    bool disk_valid_;
+    uint64_t disk_free_;
+    uint64_t disk_total_;
 
     ui::Vec<FileEntry> all_entries_;
     ui::Vec<size_t> visible_indices_;
