@@ -242,7 +242,7 @@ ui::Size NamePromptDialog::measure(ui::Size available) {
 void NamePromptDialog::arrange(gfx::Rect bounds) {
     bounds_ = bounds;
     layout_dirty_ = false;
-    int32_t cw = ui::min(400, ui::max(280, bounds.w - 48));
+    int32_t cw = ui::min(480, ui::max(280, bounds.w - 48));
     int32_t ch = 152;
     card_rect_ = gfx::Rect{bounds.x + (bounds.w - cw) / 2, bounds.y + (bounds.h - ch) / 2, cw, ch};
 

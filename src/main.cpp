@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -126,6 +127,8 @@ enum class PromptAction : uint8_t {
     None = 0,
     NewFolder = 1,
     Rename = 2,
+    CopyTo = 3,
+    MoveTo = 4,
 };
 
 enum class ConfirmAction : uint8_t {
@@ -179,6 +182,7 @@ struct ExplorerController {
 
     PromptAction prompt_action = PromptAction::None;
     ui::String prompt_target;
+    ui::Vec<ui::String> prompt_sources;
 
     ConfirmAction confirm_action = ConfirmAction::None;
     ui::Vec<ui::String> confirm_targets;
@@ -444,8 +448,8 @@ struct ExplorerController {
             bool targets = p->selected_count() > 0;
             fkey_bar->set_enabled(explorer::FnCommand::View, files && targets);
             fkey_bar->set_enabled(explorer::FnCommand::Edit, files && targets);
-            fkey_bar->set_enabled(explorer::FnCommand::Copy, dual_pane && files && targets);
-            fkey_bar->set_enabled(explorer::FnCommand::Move, dual_pane && files && targets);
+            fkey_bar->set_enabled(explorer::FnCommand::Copy, files && targets);
+            fkey_bar->set_enabled(explorer::FnCommand::Move, files && targets);
             fkey_bar->set_enabled(explorer::FnCommand::NewFolder, files);
             fkey_bar->set_enabled(explorer::FnCommand::Delete, targets);
         }
@@ -532,16 +536,55 @@ struct ExplorerController {
         start_file_op(k, clip_paths, p->current_path().c_str(), clip_mode == ClipboardMode::Cut);
     }
 
+    /* F5/F6: asks for the target folder (the other pane's folder by default, editable)
+     * before copying or moving the targets, like Total Commander. */
     void copy_or_move_other_pane(bool move) {
-        if (!dual_pane) return;
         explorer::FilePane *src = active_pane();
-        explorer::FilePane *dst = other_pane();
-        if (!src || !dst || src->is_trash_view() || dst->is_trash_view()) return;
+        if (!src || src->is_trash_view()) return;
         ui::Vec<ui::String> paths;
         src->selected_paths(&paths);
         if (paths.empty()) return;
-        start_file_op(move ? explorer::OpKind::Move : explorer::OpKind::Copy, paths,
-                      dst->current_path().c_str(), false);
+        explorer::FilePane *dst = dual_pane ? other_pane() : nullptr;
+        ui::String target =
+            (dst && !dst->is_trash_view()) ? dst->current_path() : src->current_path();
+
+        prompt_action = move ? PromptAction::MoveTo : PromptAction::CopyTo;
+        prompt_target = src->current_path();
+        ui::String title;
+        if (paths.size() == 1) {
+            ui::String name = src->first_selected_name();
+            title = ui::String::format(
+                "%s \"%s\" %s", move ? explorer::loc_str("Move", "Mover")
+                                     : explorer::loc_str("Copy", "Copiar"),
+                name.c_str(), explorer::loc_str("to:", "a:"));
+        } else {
+            title = ui::String::format(
+                "%s %zu %s", move ? explorer::loc_str("Move", "Mover")
+                                  : explorer::loc_str("Copy", "Copiar"),
+                paths.size(), explorer::loc_str("items to:", "elementos a:"));
+        }
+        prompt_sources = ui::move(paths);
+        prompt_dialog.show(&host, title.c_str(), target.c_str(),
+                           move ? explorer::loc_str("Move", "Mover")
+                                : explorer::loc_str("Copy", "Copiar"));
+    }
+
+    /* Runs the confirmed F5/F6 operation; relative targets resolve against base_dir. */
+    bool copy_move_to(bool move, const char *base_dir, const char *target, ui::String *err) {
+        ui::String dir = (target && target[0] == '/') ? explorer::normalize_path(target)
+                                                     : explorer::join_path(base_dir, target);
+        dir = explorer::normalize_path(dir.c_str());
+        struct stat st;
+        if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+            *err = ui::String::format("%s: %s",
+                                      explorer::loc_str("Target folder does not exist",
+                                                        "La carpeta de destino no existe"),
+                                      dir.c_str());
+            return false;
+        }
+        start_file_op(move ? explorer::OpKind::Move : explorer::OpKind::Copy, prompt_sources,
+                      dir.c_str(), false);
+        return true;
     }
 
     void request_new_folder() {
@@ -1346,12 +1389,27 @@ int main(int argc, char **argv) {
     ctl.prompt_dialog.on_submit = [&ctl](const ui::String &val) {
         ui::String err;
         bool ok = false;
-        if (ctl.prompt_action == PromptAction::NewFolder) {
+        PromptAction act = ctl.prompt_action;
+        ctl.prompt_action = PromptAction::None;
+        if (act == PromptAction::CopyTo || act == PromptAction::MoveTo) {
+            /* The file operation reports progress and refreshes when it finishes. */
+            if (!ctl.copy_move_to(act == PromptAction::MoveTo, ctl.prompt_target.c_str(),
+                                  val.c_str(), &err) &&
+                ctl.status_bar) {
+                ctl.status_bar->set_notice(err.c_str(), true);
+            }
+            ctl.prompt_sources.clear();
+            ctl.prompt_target.clear();
+            if (!ctl.op_queue.active()) {
+                if (explorer::FilePane *ap = ctl.active_pane()) ctl.host.set_focus(ap, false);
+            }
+            return;
+        }
+        if (act == PromptAction::NewFolder) {
             ok = explorer::create_folder(ctl.prompt_target.c_str(), val.c_str(), nullptr, &err);
-        } else if (ctl.prompt_action == PromptAction::Rename) {
+        } else if (act == PromptAction::Rename) {
             ok = explorer::rename_entry(ctl.prompt_target.c_str(), val.c_str(), nullptr, &err);
         }
-        ctl.prompt_action = PromptAction::None;
         ctl.prompt_target.clear();
         ctl.refresh_all();
         if (ctl.status_bar) {
@@ -1368,6 +1426,7 @@ int main(int argc, char **argv) {
     ctl.prompt_dialog.on_cancel = [&ctl]() {
         ctl.prompt_action = PromptAction::None;
         ctl.prompt_target.clear();
+        ctl.prompt_sources.clear();
         if (explorer::FilePane *ap = ctl.active_pane()) {
             ctl.host.set_focus(ap, false);
         }
