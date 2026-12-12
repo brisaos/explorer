@@ -39,7 +39,7 @@ struct Options {
     int32_t height = 600;
     bool maximized = false;
     bool no_anim = false;
-    bool dual_pane = false;
+    bool dual_pane = true;
     explorer::ViewMode view = explorer::ViewMode::Details;
     bool verbose = false;
     const char *start_path = nullptr;
@@ -106,7 +106,7 @@ const char *theme_mode_name(ui::ThemeMode m) {
 void usage() {
     printf("Usage: explorer [--theme light|dark|hc] [--lang en|es] [--accent RRGGBB]\n"
            "                [--text-scale F] [--width W] [--height H] [--maximized]\n"
-           "                [--dual] [--view details|icons] [--no-anim] [-v] [PATH]\n");
+           "                [--single|--dual] [--view details|icons] [--no-anim] [-v] [PATH]\n");
 }
 
 ui::String default_start_dir() {
@@ -171,7 +171,7 @@ struct ExplorerController {
 
     ui::Vec<TabState> tabs;
     int32_t active_tab = -1;
-    bool dual_pane = false;
+    bool dual_pane = true;
     explorer::ViewMode view_mode = explorer::ViewMode::Details;
     bool show_hidden = false;
     bool ready_printed = false;
@@ -1162,6 +1162,8 @@ int main(int argc, char **argv) {
             opts.no_anim = true;
         } else if (strcmp(argv[i], "--dual") == 0) {
             opts.dual_pane = true;
+        } else if (strcmp(argv[i], "--single") == 0) {
+            opts.dual_pane = false;
         } else if (strcmp(argv[i], "--view") == 0 && i + 1 < argc) {
             const char *v = argv[++i];
             if (strcmp(v, "icons") == 0) {
