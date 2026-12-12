@@ -97,7 +97,8 @@ void ExplorerTabBar::set_show_hidden(bool show_hidden) {
 }
 
 ui::Size ExplorerTabBar::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(320, available.w), HEIGHT});
+    measured_size_ = apply_constraints(ui::Size{ui::max(320, available.w), HEIGHT});
+    return measured_size_;
 }
 
 void ExplorerTabBar::arrange(gfx::Rect bounds) {
@@ -360,7 +361,8 @@ void BreadcrumbBar::layout_crumbs() {
 }
 
 ui::Size BreadcrumbBar::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(160, available.w), HEIGHT});
+    measured_size_ = apply_constraints(ui::Size{ui::max(160, available.w), HEIGHT});
+    return measured_size_;
 }
 
 void BreadcrumbBar::arrange(gfx::Rect bounds) {

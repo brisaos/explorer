@@ -815,6 +815,10 @@ void test_canvas_render_single_and_dual_pane_themes() {
     toolbar->sync_state(false, true, false, false, explorer::ViewMode::Details, false, 0);
     status->set_mode_hint(false, false);
     host.layout(W, H);
+    /* Custom widgets must report their measured size, or FlexBox collapses them to 0. */
+    assert(tab_bar->bounds().h == explorer::ExplorerTabBar::HEIGHT);
+    assert(sidebar->bounds().w == explorer::SidebarView::WIDTH);
+    assert(status->bounds().h == explorer::StatusBar::HEIGHT);
     {
         gfx::Canvas cv(buf_light_single, W, H, W * 4);
         host.paint(cv, gfx::Rect{0, 0, W, H}, 120u);

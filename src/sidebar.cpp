@@ -169,7 +169,8 @@ int32_t SidebarView::next_selectable(int32_t from, int32_t delta) const {
 }
 
 ui::Size SidebarView::measure(ui::Size available) {
-    return apply_constraints(ui::Size{WIDTH, ui::max(160, available.h)});
+    measured_size_ = apply_constraints(ui::Size{WIDTH, ui::max(160, available.h)});
+    return measured_size_;
 }
 
 void SidebarView::arrange(gfx::Rect bounds) {

@@ -998,7 +998,8 @@ void FilePane::activate_index(int32_t idx) {
 }
 
 ui::Size FilePane::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(220, available.w), ui::max(160, available.h)});
+    measured_size_ = apply_constraints(ui::Size{ui::max(220, available.w), ui::max(160, available.h)});
+    return measured_size_;
 }
 
 void FilePane::arrange(gfx::Rect bounds) {

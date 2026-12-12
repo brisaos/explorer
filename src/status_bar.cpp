@@ -133,7 +133,8 @@ ui::String StatusBar::right_text() const {
 }
 
 ui::Size StatusBar::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(240, available.w), HEIGHT});
+    measured_size_ = apply_constraints(ui::Size{ui::max(240, available.w), HEIGHT});
+    return measured_size_;
 }
 
 void StatusBar::paint(ui::PaintContext &ctx) {
