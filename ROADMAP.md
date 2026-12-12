@@ -32,12 +32,12 @@ Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built wi
 ### Stage 3 — Fluent UI: Dual Pane, Tabs, Breadcrumbs & Views
 - [x] **3.1** Mica window backdrop, top tab bar (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`), Back / Forward / Up (`Alt+Left/Right/Up`), Refresh (`F5`), clickable Breadcrumbs + editable path bar (`Ctrl+L`), and integrated search box.
 - [x] **3.2** Navigation sidebar: Quick Access (*Home*, *Root*, *Tmp*, *Trash*) + *Drives* section with capacity indicator and eject button for removable media.
-- [x] **3.3** Single and Dual-Pane split view (`F3`, `Tab` to switch active pane), toolbar + pane-to-pane Copy (`F5`) and Move (`F6`) actions, Details list view (sortable column headers) and Icons grid view, multi-selection (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`), and right-click context menu.
+- [x] **3.3** Single and Dual-Pane split view (`Ctrl+Shift+D`, `Tab` to switch active pane), toolbar + pane-to-pane Copy (`F5`) and Move (`F6`) actions, Details list view (sortable column headers) and Icons grid view, multi-selection (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`), and right-click context menu.
 - [x] **3.4** Status bar (item count, selection count/size, free disk space), Light / Dark / High Contrast themes, keyboard accessibility, and English/Spanish (`en`/`es`) localization.
 
 ### Stage 4 — Verification & OS Integration
 - [x] **4.1** Host unit tests (`tests/test_explorer.cpp`): listing/sorting, breadcrumbs, instant & recursive search, copy/move/rename/cross-fs operations, Trash + restore, `.app` associations, and Light/Dark single & dual-pane canvas rendering.
-- [x] **4.2** BrisaOS integration (`share/apps/explorer.app`, `Makefile` with `install`/`unit-test`/`check`) and headless QEMU test (`scripts/test-explorer.sh`) verifying Light/Dark screenshots, dual-pane toggle (`F3`), folder creation + search, and `Alt+F4` clean exit.
+- [x] **4.2** BrisaOS integration (`share/apps/explorer.app`, `Makefile` with `install`/`unit-test`/`check`) and headless QEMU test (`scripts/test-explorer.sh`) verifying Light/Dark screenshots, dual-pane toggle (`Ctrl+Shift+D`), folder creation + search, and `Alt+F4` clean exit.
 
 ### Stage 5 — Total Commander Workflow, Modern Look
 - [x] **5.1** Cursor and marks are independent (Total Commander model): arrows move the cursor without marking, `Insert` marks and advances, `Space` toggles, `Shift`+arrows mark the passed range, Numpad `+` / `-` / `*` mark all / unmark all / invert. Operations act on the marked items, or on the item under the cursor when nothing is marked. Marked names are drawn in the accent color; the cursor is an accent outline (dimmed in the inactive pane).
