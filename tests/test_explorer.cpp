@@ -2,6 +2,7 @@
 #include "drives.hpp"
 #include "file_ops.hpp"
 #include "file_pane.hpp"
+#include "fkey_bar.hpp"
 #include "fs_model.hpp"
 #include "i18n.hpp"
 #include "nav_chrome.hpp"
@@ -683,6 +684,29 @@ void test_ui_widgets_and_interaction() {
     sb_host.set_focus(sb, true);
     assert(sb_host.dispatch_key(k_enter));
     assert(!picked_loc.empty() && !picked_trash);
+
+    /* FunctionKeyBar: clicking a keycap slot runs its command unless it is disabled */
+    ui::WidgetHost fk_host;
+    auto *fk = new explorer::FunctionKeyBar();
+    fk_host.set_root(fk, true);
+    fk_host.layout(700, explorer::FunctionKeyBar::HEIGHT);
+    int32_t fk_last = -1;
+    fk->on_command = [&](explorer::FnCommand c) { fk_last = static_cast<int32_t>(c); };
+    auto click_slot = [&](int32_t slot) {
+        ui::PointerEvent pe;
+        pe.kind = ui::PointerEventKind::Down;
+        pe.button = ui::MouseButton::Left;
+        pe.x = 8 + (684 * slot) / explorer::FunctionKeyBar::COUNT + 20;
+        pe.y = explorer::FunctionKeyBar::HEIGHT / 2;
+        fk->on_pointer(pe);
+    };
+    click_slot(2);
+    assert(fk_last == static_cast<int32_t>(explorer::FnCommand::Copy));
+    fk->set_enabled(explorer::FnCommand::Delete, false);
+    fk_last = -1;
+    click_slot(5);
+    assert(fk_last == -1 && !fk->is_enabled(explorer::FnCommand::Delete));
+    assert(strcmp(explorer::FunctionKeyBar::key_label(explorer::FnCommand::NewFolder), "F7") == 0);
 
     /* StatusBar English and Spanish localization */
     explorer::StatusBar status;

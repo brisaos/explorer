@@ -190,7 +190,7 @@ void ExplorerTabBar::paint(ui::PaintContext &ctx) {
                      dual_fg);
     if (f && f->valid()) {
         ctx.draw_text(*f, dual_rect_.x + 24, dual_rect_.y + (dual_rect_.h - lh) / 2,
-                      loc_str("Split F3", "Doble F3"), dual_fg);
+                      loc_str("Split", "Doble"), dual_fg);
     }
 
     /* Theme toggle button. */
