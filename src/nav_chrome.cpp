@@ -97,7 +97,8 @@ void ExplorerTabBar::set_show_hidden(bool show_hidden) {
 }
 
 ui::Size ExplorerTabBar::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(320, available.w), HEIGHT});
+    measured_size_ = apply_constraints(ui::Size{ui::max(320, available.w), HEIGHT});
+    return measured_size_;
 }
 
 void ExplorerTabBar::arrange(gfx::Rect bounds) {
@@ -189,7 +190,7 @@ void ExplorerTabBar::paint(ui::PaintContext &ctx) {
                      dual_fg);
     if (f && f->valid()) {
         ctx.draw_text(*f, dual_rect_.x + 24, dual_rect_.y + (dual_rect_.h - lh) / 2,
-                      loc_str("Split F3", "Doble F3"), dual_fg);
+                      loc_str("Split", "Doble"), dual_fg);
     }
 
     /* Theme toggle button. */
@@ -360,7 +361,8 @@ void BreadcrumbBar::layout_crumbs() {
 }
 
 ui::Size BreadcrumbBar::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(160, available.w), HEIGHT});
+    measured_size_ = apply_constraints(ui::Size{ui::max(160, available.w), HEIGHT});
+    return measured_size_;
 }
 
 void BreadcrumbBar::arrange(gfx::Rect bounds) {

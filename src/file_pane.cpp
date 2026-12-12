@@ -1,5 +1,6 @@
 #include "file_pane.hpp"
 
+#include "drives.hpp"
 #include "font_manager.hpp"
 #include "icons.hpp"
 #include "nav_chrome.hpp"
@@ -15,6 +16,10 @@ namespace {
 
 bool pt_in_r(gfx::Rect r, int32_t x, int32_t y) {
     return r.w > 0 && r.h > 0 && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+char lower_ascii(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
 const char *basename_ptr(const char *path) {
@@ -249,12 +254,16 @@ FilePane::FilePane()
       active_pane_(true),
       dual_pane_mode_(false),
       current_path_("/"),
+      disk_valid_(false),
+      disk_free_(0),
+      disk_total_(0),
       cursor_idx_(-1),
       anchor_idx_(-1),
       hovered_idx_(-1),
       hovered_col_(-1),
       scroll_y_(0),
-      vscroll_(nullptr) {
+      vscroll_(nullptr),
+      quick_time_(0) {
     focusable_ = true;
 
     vscroll_ = new ui::ScrollBar(ui::Orientation::Vertical);
@@ -313,16 +322,10 @@ bool FilePane::navigate(const char *path, bool push_history) {
     mode_ = PaneMode::Directory;
     current_path_ = ui::move(norm);
     filter_query_.clear();
-    error_text_.clear();
-    all_entries_.clear();
-
-    ui::String err;
-    bool ok = read_directory(current_path_.c_str(), show_hidden_, &all_entries_, &err);
-    if (ok) {
-        sort_entries(all_entries_, sort_field_, sort_order_);
-    } else {
-        error_text_ = ui::move(err);
-    }
+    quick_buf_.clear();
+    cursor_idx_ = -1;
+    anchor_idx_ = -1;
+    bool ok = load_directory();
 
     scroll_y_ = 0;
     rebuild_visible();
@@ -338,6 +341,8 @@ bool FilePane::navigate_trash(const TrashManager &trash, bool push_history) {
 
     mode_ = PaneMode::Trash;
     filter_query_.clear();
+    cursor_idx_ = -1;
+    anchor_idx_ = -1;
     error_text_.clear();
     trash_items_.clear();
     trash.list_items(&trash_items_);
@@ -364,16 +369,7 @@ bool FilePane::refresh(const TrashManager *trash) {
         mode_ = PaneMode::Directory;
     }
 
-    error_text_.clear();
-    all_entries_.clear();
-    ui::String err;
-    bool ok = read_directory(current_path_.c_str(), show_hidden_, &all_entries_, &err);
-    if (ok) {
-        sort_entries(all_entries_, sort_field_, sort_order_);
-    } else {
-        error_text_ = ui::move(err);
-    }
-
+    bool ok = load_directory();
     rebuild_visible();
     if (on_state_changed) on_state_changed();
     return ok;
@@ -422,8 +418,16 @@ bool FilePane::go_up() {
         return true;
     }
     if (current_path_ == "/") return false;
+    ui::String child(basename_ptr(current_path_.c_str()));
     ui::String p = parent_path(current_path_.c_str());
-    return navigate(p.c_str(), true);
+    if (!navigate(p.c_str(), true)) return false;
+    for (size_t i = 0; i < visible_indices_.size(); i++) {
+        if (all_entries_[visible_indices_[i]].name == child) {
+            select_single(static_cast<int32_t>(i));
+            break;
+        }
+    }
+    return true;
 }
 
 void FilePane::set_filter_query(const char *query) {
@@ -486,7 +490,7 @@ void FilePane::set_sort(SortField field, SortOrder order) {
     sort_field_ = field;
     sort_order_ = order;
     if (mode_ == PaneMode::Directory) {
-        sort_entries(all_entries_, sort_field_, sort_order_);
+        sort_with_parent_row();
         rebuild_visible();
         if (on_state_changed) on_state_changed();
     } else {
@@ -522,6 +526,44 @@ void FilePane::set_active_pane(bool active, bool dual_pane_mode) {
     }
 }
 
+/* Reads current_path_, sorts it and prepends the synthetic ".." row (except at "/"). */
+bool FilePane::load_directory() {
+    error_text_.clear();
+    all_entries_.clear();
+    ui::String err;
+    bool ok = read_directory(current_path_.c_str(), show_hidden_, &all_entries_, &err);
+    if (!ok) {
+        error_text_ = ui::move(err);
+    }
+    if (current_path_ != "/") {
+        FileEntry up;
+        up.name = "..";
+        up.full_path = parent_path(current_path_.c_str());
+        up.is_dir = true;
+        up.is_parent = true;
+        all_entries_.insert(0, ui::move(up));
+    }
+    sort_with_parent_row();
+    refresh_disk_space();
+    return ok;
+}
+
+void FilePane::refresh_disk_space() {
+    disk_valid_ = query_disk_space(current_path_.c_str(), &disk_total_, &disk_free_);
+}
+
+/* Sorts the real entries while keeping the ".." row pinned at the top. */
+void FilePane::sort_with_parent_row() {
+    if (all_entries_.empty() || !all_entries_[0].is_parent) {
+        sort_entries(all_entries_, sort_field_, sort_order_);
+        return;
+    }
+    FileEntry up = ui::move(all_entries_[0]);
+    all_entries_.erase(0);
+    sort_entries(all_entries_, sort_field_, sort_order_);
+    all_entries_.insert(0, ui::move(up));
+}
+
 void FilePane::rebuild_visible() {
     if (mode_ == PaneMode::Directory) {
         filter_entry_indices(all_entries_, filter_query_.c_str(), &visible_indices_);
@@ -553,7 +595,9 @@ void FilePane::resize_selection(size_t count) {
         cursor_idx_ = -1;
         anchor_idx_ = -1;
     } else {
-        if (cursor_idx_ >= static_cast<int32_t>(count)) {
+        if (cursor_idx_ < 0) {
+            cursor_idx_ = 0;
+        } else if (cursor_idx_ >= static_cast<int32_t>(count)) {
             cursor_idx_ = static_cast<int32_t>(count) - 1;
         }
         if (anchor_idx_ >= static_cast<int32_t>(count)) {
@@ -585,6 +629,7 @@ void FilePane::select_all() {
     if (on_state_changed) on_state_changed();
 }
 
+/* Moves the cursor to idx and clears all marks, so idx becomes the only target. */
 void FilePane::select_single(int32_t idx) {
     size_t n = visible_count();
     if (selected_.size() != n) resize_selection(n);
@@ -592,7 +637,6 @@ void FilePane::select_single(int32_t idx) {
         selected_[i] = 0;
     }
     if (idx >= 0 && static_cast<size_t>(idx) < n) {
-        selected_[static_cast<size_t>(idx)] = 1;
         cursor_idx_ = idx;
         anchor_idx_ = idx;
         ensure_index_visible(idx);
@@ -601,23 +645,74 @@ void FilePane::select_single(int32_t idx) {
     if (on_state_changed) on_state_changed();
 }
 
+void FilePane::toggle_mark(int32_t idx) {
+    size_t n = visible_count();
+    if (selected_.size() != n) resize_selection(n);
+    if (idx < 0 || static_cast<size_t>(idx) >= n) return;
+    selected_[static_cast<size_t>(idx)] ^= 1;
+    invalidate();
+    if (on_state_changed) on_state_changed();
+}
+
+void FilePane::invert_marks() {
+    size_t n = visible_count();
+    if (selected_.size() != n) resize_selection(n);
+    for (size_t i = 0; i < n; i++) {
+        selected_[i] ^= 1;
+    }
+    invalidate();
+    if (on_state_changed) on_state_changed();
+}
+
 bool FilePane::is_selected(size_t idx) const {
-    return idx < selected_.size() && selected_[idx] != 0;
+    return idx < selected_.size() && selected_[idx] != 0 && !row_is_parent(idx);
+}
+
+size_t FilePane::marked_count() const {
+    size_t c = 0;
+    for (size_t i = 0; i < selected_.size(); i++) {
+        if (is_selected(i)) c++;
+    }
+    return c;
+}
+
+bool FilePane::is_target(size_t idx, bool any_marked) const {
+    if (any_marked) return is_selected(idx);
+    return cursor_idx_ >= 0 && idx == static_cast<size_t>(cursor_idx_) && !row_is_parent(idx);
 }
 
 size_t FilePane::selected_count() const {
-    size_t c = 0;
-    for (size_t i = 0; i < selected_.size(); i++) {
-        if (selected_[i]) c++;
+    size_t marks = marked_count();
+    if (marks > 0) return marks;
+    return (cursor_idx_ >= 0 && static_cast<size_t>(cursor_idx_) < visible_count() &&
+            !row_is_parent(static_cast<size_t>(cursor_idx_)))
+               ? 1
+               : 0;
+}
+
+/* Moves the cursor; with extend_marks every item passed over (inclusive) gets marked. */
+void FilePane::move_cursor(int32_t target, bool extend_marks) {
+    size_t n = visible_count();
+    if (n == 0 || target < 0 || static_cast<size_t>(target) >= n) return;
+    if (selected_.size() != n) resize_selection(n);
+    if (extend_marks) {
+        int32_t from = (cursor_idx_ < 0) ? target : cursor_idx_;
+        int32_t lo = ui::min(from, target);
+        int32_t hi = ui::max(from, target);
+        for (int32_t i = lo; i <= hi; i++) selected_[static_cast<size_t>(i)] = 1;
     }
-    return c;
+    cursor_idx_ = target;
+    ensure_index_visible(target);
+    invalidate();
+    if (on_state_changed) on_state_changed();
 }
 
 uint64_t FilePane::selected_bytes() const {
     uint64_t total = 0;
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) {
             const FileEntry &e = all_entries_[visible_indices_[i]];
             if (!e.is_dir) total += e.size;
@@ -636,8 +731,9 @@ void FilePane::selected_paths(ui::Vec<ui::String> *out) const {
     if (!out) return;
     out->clear();
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) {
             out->push_back(all_entries_[visible_indices_[i]].full_path);
         } else if (mode_ == PaneMode::Search) {
@@ -653,8 +749,9 @@ void FilePane::selected_trash_ids(ui::Vec<ui::String> *out) const {
     out->clear();
     if (mode_ != PaneMode::Trash) return;
     size_t n = trash_visible_.size();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (selected_[i]) {
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (is_target(i, any)) {
             out->push_back(trash_items_[trash_visible_[i]].trash_id);
         }
     }
@@ -662,8 +759,9 @@ void FilePane::selected_trash_ids(ui::Vec<ui::String> *out) const {
 
 ui::String FilePane::first_selected_path() const {
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[i]].full_path;
         if (mode_ == PaneMode::Search) return search_.results()[i].entry.full_path;
         return trash_items_[trash_visible_[i]].files_path;
@@ -673,8 +771,9 @@ ui::String FilePane::first_selected_path() const {
 
 ui::String FilePane::first_selected_name() const {
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[i]].name;
         if (mode_ == PaneMode::Search) return search_.results()[i].entry.name;
         return ui::String(basename_ptr(trash_items_[trash_visible_[i]].original_path.c_str()));
@@ -684,8 +783,9 @@ ui::String FilePane::first_selected_name() const {
 
 bool FilePane::first_selected_is_dir() const {
     size_t n = visible_count();
-    for (size_t i = 0; i < n && i < selected_.size(); i++) {
-        if (!selected_[i]) continue;
+    bool any = marked_count() > 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!is_target(i, any)) continue;
         if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[i]].is_dir;
         if (mode_ == PaneMode::Search) return search_.results()[i].entry.is_dir;
         return trash_items_[trash_visible_[i]].is_dir;
@@ -697,6 +797,16 @@ size_t FilePane::visible_count() const {
     if (mode_ == PaneMode::Directory) return visible_indices_.size();
     if (mode_ == PaneMode::Search) return search_.results().size();
     return trash_visible_.size();
+}
+
+bool FilePane::row_is_parent(size_t idx) const {
+    return mode_ == PaneMode::Directory && idx < visible_indices_.size() &&
+           all_entries_[visible_indices_[idx]].is_parent;
+}
+
+size_t FilePane::item_count() const {
+    size_t n = visible_count();
+    return (n > 0 && row_is_parent(0)) ? n - 1 : n;
 }
 
 size_t FilePane::total_count() const {
@@ -717,34 +827,91 @@ ui::String FilePane::tab_label() const {
     return bn[0] ? ui::String(bn) : current_path_;
 }
 
+ui::String FilePane::footer_text() const {
+    size_t dirs = 0, files = 0;
+    uint64_t total = 0;
+    size_t n = visible_count();
+    for (size_t i = 0; i < n; i++) {
+        if (row_is_parent(i)) continue;
+        bool is_dir = false;
+        uint64_t size = 0;
+        if (mode_ == PaneMode::Directory) {
+            const FileEntry &e = all_entries_[visible_indices_[i]];
+            is_dir = e.is_dir;
+            size = e.size;
+        } else if (mode_ == PaneMode::Search) {
+            const FileEntry &e = search_.results()[i].entry;
+            is_dir = e.is_dir;
+            size = e.size;
+        } else {
+            const TrashItem &t = trash_items_[trash_visible_[i]];
+            is_dir = t.is_dir;
+            size = t.size;
+        }
+        if (is_dir) {
+            dirs++;
+        } else {
+            files++;
+            total += size;
+        }
+    }
+    ui::String total_s = format_size(total, false);
+    size_t marks = marked_count();
+    if (marks > 0) {
+        ui::String marked_s = format_size(selected_bytes(), false);
+        return ui::String::format("%zu %s %zu %s  ·  %s %s %s", marks, loc_str("of", "de"),
+                                  dirs + files, loc_str("marked", "marcados"), marked_s.c_str(),
+                                  loc_str("of", "de"), total_s.c_str());
+    }
+    return ui::String::format("%zu %s  ·  %zu %s  ·  %s", dirs,
+                              dirs == 1 ? loc_str("folder", "carpeta")
+                                        : loc_str("folders", "carpetas"),
+                              files,
+                              files == 1 ? loc_str("file", "archivo")
+                                         : loc_str("files", "archivos"),
+                              total_s.c_str());
+}
+
 gfx::Rect FilePane::dual_bar_rect() const {
     if (!dual_pane_mode_) return gfx::Rect{bounds_.x, bounds_.y, 0, 0};
     return gfx::Rect{bounds_.x + 1, bounds_.y + 1, ui::max(0, bounds_.w - 2), DUAL_BAR_HEIGHT};
 }
 
+gfx::Rect FilePane::footer_rect() const {
+    return gfx::Rect{bounds_.x + 1, bounds_.y + bounds_.h - 1 - FOOTER_HEIGHT,
+                     ui::max(0, bounds_.w - 2), FOOTER_HEIGHT};
+}
+
+/* Top of the column header (Details) or of the item viewport (Icons). */
+int32_t FilePane::list_top() const {
+    return bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0);
+}
+
+int32_t FilePane::list_bottom() const {
+    return bounds_.y + bounds_.h - 1 - FOOTER_HEIGHT;
+}
+
 gfx::Rect FilePane::header_rect() const {
     if (view_mode_ != ViewMode::Details) return gfx::Rect{bounds_.x, bounds_.y, 0, 0};
-    int32_t top = bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0);
     int32_t sb_w = (vscroll_ && vscroll_->visible()) ? SCROLLBAR_W : 0;
-    return gfx::Rect{bounds_.x + 1, top, ui::max(0, bounds_.w - 2 - sb_w), HEADER_HEIGHT};
+    return gfx::Rect{bounds_.x + 1, list_top(), ui::max(0, bounds_.w - 2 - sb_w), HEADER_HEIGHT};
 }
 
 gfx::Rect FilePane::viewport_rect() const {
-    int32_t top = bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0) +
-                  (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
+    int32_t top = list_top() + (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
     int32_t sb_w = (vscroll_ && vscroll_->visible()) ? SCROLLBAR_W : 0;
     int32_t w = ui::max(0, bounds_.w - 2 - sb_w);
-    int32_t h = ui::max(0, (bounds_.y + bounds_.h - 1) - top);
+    int32_t h = ui::max(0, list_bottom() - top);
     return gfx::Rect{bounds_.x + 1, top, w, h};
 }
 
 FilePane::ColumnLayout FilePane::compute_columns(int32_t x, int32_t y, int32_t w,
                                                  int32_t h) const {
     ColumnLayout cl;
-    cl.show_date = (w >= 460);
-    int32_t size_w = ui::min(84, w / 4);
-    int32_t type_w = cl.show_date ? 104 : ui::min(84, w / 4);
-    int32_t date_w = cl.show_date ? 128 : 0;
+    cl.show_date = (w >= 400);
+    int32_t size_w = ui::min(80, w / 4);
+    int32_t type_w = cl.show_date ? 84 : ui::min(84, w / 4);
+    int32_t date_w = cl.show_date ? 124 : 0;
     int32_t name_w = ui::max(80, w - size_w - type_w - date_w);
 
     int32_t cx = x;
@@ -781,9 +948,8 @@ int32_t FilePane::content_height(int32_t viewport_w) const {
 
 void FilePane::sync_scrollbar() {
     if (!vscroll_) return;
-    int32_t top = bounds_.y + 1 + (dual_pane_mode_ ? DUAL_BAR_HEIGHT : 0) +
-                  (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
-    int32_t vp_h = ui::max(1, (bounds_.y + bounds_.h - 1) - top);
+    int32_t top = list_top() + (view_mode_ == ViewMode::Details ? HEADER_HEIGHT : 0);
+    int32_t vp_h = ui::max(1, list_bottom() - top);
     int32_t full_w = ui::max(1, bounds_.w - 2);
     int32_t ch = content_height(full_w);
     bool need_sb = (ch > vp_h);
@@ -885,6 +1051,62 @@ const char *FilePane::icon_for_entry(bool is_dir, const char *ext, uint32_t mode
     return "file";
 }
 
+bool FilePane::cursor_entry(ui::String *path, bool *is_dir) const {
+    if (cursor_idx_ < 0 || static_cast<size_t>(cursor_idx_) >= visible_count()) return false;
+    size_t i = static_cast<size_t>(cursor_idx_);
+    if (mode_ == PaneMode::Directory) {
+        const FileEntry &e = all_entries_[visible_indices_[i]];
+        *path = e.full_path;
+        *is_dir = e.is_dir;
+    } else if (mode_ == PaneMode::Search) {
+        *path = search_.results()[i].entry.full_path;
+        *is_dir = search_.results()[i].entry.is_dir;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void FilePane::activate_cursor() {
+    activate_index(cursor_idx_);
+}
+
+const char *FilePane::row_name(size_t idx) const {
+    if (mode_ == PaneMode::Directory) return all_entries_[visible_indices_[idx]].name.c_str();
+    if (mode_ == PaneMode::Search) return search_.results()[idx].entry.name.c_str();
+    return basename_ptr(trash_items_[trash_visible_[idx]].original_path.c_str());
+}
+
+/* Total Commander quick search: printable keys build a prefix (reset after 1 s idle)
+ * and move the cursor to the first name starting with it, case-insensitively. */
+bool FilePane::quick_search_key(const ui::KeyEvent &ev) {
+    if (ev.utf8_len == 0 || static_cast<unsigned char>(ev.utf8[0]) < 0x21 || ev.utf8[0] == 0x7f) {
+        return false;
+    }
+    if (ev.time_ms - quick_time_ > 1000u) quick_buf_.clear();
+    quick_time_ = ev.time_ms;
+    ui::String next = quick_buf_;
+    next.append(ev.utf8, ev.utf8_len);
+
+    size_t n = visible_count();
+    for (size_t i = 0; i < n; i++) {
+        if (row_is_parent(i)) continue;
+        const char *name = row_name(i);
+        size_t k = 0;
+        while (k < next.size() && name[k] &&
+               lower_ascii(name[k]) == lower_ascii(next[k])) {
+            k++;
+        }
+        if (k == next.size()) {
+            quick_buf_ = ui::move(next);
+            move_cursor(static_cast<int32_t>(i), false);
+            return true;
+        }
+    }
+    invalidate(); /* no match: keep the previous prefix */
+    return true;
+}
+
 void FilePane::activate_index(int32_t idx) {
     if (idx < 0 || static_cast<size_t>(idx) >= visible_count()) return;
     if (mode_ == PaneMode::Trash) {
@@ -893,7 +1115,9 @@ void FilePane::activate_index(int32_t idx) {
     const FileEntry &e = (mode_ == PaneMode::Directory)
                              ? all_entries_[visible_indices_[static_cast<size_t>(idx)]]
                              : search_.results()[static_cast<size_t>(idx)].entry;
-    if (e.is_dir) {
+    if (e.is_parent) {
+        go_up();
+    } else if (e.is_dir) {
         navigate(e.full_path.c_str(), true);
     } else if (on_open_file) {
         on_open_file(e.full_path.c_str(), false);
@@ -901,7 +1125,8 @@ void FilePane::activate_index(int32_t idx) {
 }
 
 ui::Size FilePane::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(220, available.w), ui::max(160, available.h)});
+    measured_size_ = apply_constraints(ui::Size{ui::max(220, available.w), ui::max(160, available.h)});
+    return measured_size_;
 }
 
 void FilePane::arrange(gfx::Rect bounds) {
@@ -928,21 +1153,63 @@ void FilePane::paint(ui::PaintContext &ctx) {
     int32_t lh_c = fc ? ui::phys_to_logical(fc->line_height(), ctx.scale_120()) : 14;
     int32_t lh_b = fb ? ui::phys_to_logical(fb->line_height(), ctx.scale_120()) : 16;
 
-    /* Dual-pane compact path header bar. */
+    /* Dual-pane header: location icon, path and a free-space pill. */
     if (dual_pane_mode_) {
         gfx::Rect dr = dual_bar_rect();
         ctx.fill_rect(dr, active_pane_ ? th.accent_subtle : th.card_bg_secondary);
         if (active_pane_) {
-            ctx.fill_rect(gfx::Rect{dr.x, dr.y, dr.w, 2}, th.accent);
+            ctx.fill_rect(gfx::Rect{dr.x + 8, dr.y, ui::max(0, dr.w - 16), 2}, th.accent);
         }
         ctx.fill_rect(gfx::Rect{dr.x, dr.y + dr.h - 1, dr.w, 1}, th.divider);
-        if (fc && fc->valid() && ctx.push_clip(gfx::Rect{dr.x + 8, dr.y, ui::max(0, dr.w - 16), dr.h})) {
+        gfx::Color fg = active_pane_ ? th.accent : th.text_secondary;
+        const char *ico = (mode_ == PaneMode::Trash)    ? "warning"
+                          : (mode_ == PaneMode::Search) ? "search"
+                                                        : "folder";
+        ui::icons().draw(ctx, ico, dr.x + 10, dr.y + (dr.h - 14) / 2, 14, fg);
+
+        int32_t pill_x = dr.x + dr.w;
+        if (fc && fc->valid() && disk_valid_ && mode_ != PaneMode::Trash) {
+            ui::String free_s = ui::String::format(
+                "%s %s", format_size(disk_free_, false).c_str(), loc_str("free", "libres"));
+            gfx::TextMetrics fm = ui::fonts().measure_style(ui::TextStyle::Caption, free_s.c_str());
+            gfx::Rect pill{dr.x + dr.w - fm.width - 26, dr.y + 5, fm.width + 18, dr.h - 10};
+            if (pill.x > dr.x + 120) {
+                ctx.fill_rounded_rect(pill, pill.h / 2, th.card_bg);
+                ctx.stroke_rounded_rect(pill, pill.h / 2, 1, th.ctrl_border);
+                ctx.draw_text(*fc, pill.x + 9, dr.y + (dr.h - lh_c) / 2, free_s.c_str(),
+                              th.text_secondary);
+                pill_x = pill.x;
+            }
+        }
+        if (fc && fc->valid() &&
+            ctx.push_clip(gfx::Rect{dr.x + 30, dr.y, ui::max(0, pill_x - dr.x - 38), dr.h})) {
             const char *lbl = (mode_ == PaneMode::Trash) ? loc_str("Trash", "Papelera")
                                                          : current_path_.c_str();
-            ctx.draw_text(*fc, dr.x + 8, dr.y + (dr.h - lh_c) / 2, lbl,
-                          active_pane_ ? th.accent : th.text_secondary);
+            ctx.draw_text(*fc, dr.x + 30, dr.y + (dr.h - lh_c) / 2, lbl, fg);
             ctx.pop_clip();
         }
+    }
+
+    /* Footer: folder/file counts and sizes, or the marked summary. */
+    {
+        gfx::Rect fr = footer_rect();
+        ctx.fill_rect(fr, th.card_bg_secondary);
+        ctx.fill_rect(gfx::Rect{fr.x, fr.y, fr.w, 1}, th.divider);
+        if (fc && fc->valid() && ctx.push_clip(gfx::Rect{fr.x + 10, fr.y, ui::max(0, fr.w - 20), fr.h})) {
+            ui::String ft = footer_text();
+            ctx.draw_text(*fc, fr.x + 10, fr.y + (fr.h - lh_c) / 2, ft.c_str(),
+                          marked_count() > 0 ? th.accent : th.text_secondary);
+            ctx.pop_clip();
+        }
+        if (!quick_buf_.empty() && fc && fc->valid()) {
+            ui::String qs = ui::String::format("%s %s", loc_str("Go to", "Ir a"), quick_buf_.c_str());
+            gfx::TextMetrics qm = ui::fonts().measure_style(ui::TextStyle::Caption, qs.c_str());
+            gfx::Rect pill{fr.x + fr.w - qm.width - 28, fr.y + 3, qm.width + 18, fr.h - 6};
+            ctx.fill_rounded_rect(pill, pill.h / 2, th.accent);
+            ctx.draw_text(*fc, pill.x + 9, fr.y + (fr.h - lh_c) / 2, qs.c_str(), th.text_on_accent);
+        }
+        /* Header and footer fills cover the card's rounded border: trace it again. */
+        ctx.stroke_rounded_rect(bounds_, th.radius_card, th.border_width, border_col);
     }
 
     gfx::Rect vp = viewport_rect();
@@ -1053,12 +1320,19 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
 
         bool sel = is_selected(ui_idx);
         bool hov = (i == hovered_idx_);
+        bool cur = (i == cursor_idx_);
         if (sel) {
             ctx.fill_rounded_rect(row_r, th.radius_control, th.selection_bg);
             ctx.fill_rounded_rect(gfx::Rect{row_r.x + 1, row_r.y + 5, 3, row_r.h - 10}, 2,
                                   th.accent);
+        } else if (cur && active_pane_) {
+            ctx.fill_rounded_rect(row_r, th.radius_control, th.accent_subtle);
         } else if (hov) {
             ctx.fill_rounded_rect(row_r, th.radius_control, th.ctrl_hover);
+        }
+        if (cur) {
+            ctx.stroke_rounded_rect(row_r, th.radius_control, 1,
+                                    active_pane_ ? th.accent : th.ctrl_border_strong);
         }
 
         ColumnLayout rc = compute_columns(vp.x, ry, vp.w, ROW_HEIGHT);
@@ -1079,11 +1353,13 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
             is_hidden = e.is_hidden;
             ext_s = e.ext.c_str();
             mode_bits = e.mode;
-            if (hc.show_date) date_s = format_mtime(e.mtime);
-            char tbuf[32];
-            format_type_label(e, tbuf, sizeof(tbuf));
-            type_s = tbuf;
-            size_s = format_size(e.size, e.is_dir);
+            if (!e.is_parent) {
+                if (hc.show_date) date_s = format_mtime(e.mtime);
+                char tbuf[32];
+                format_type_label(e, tbuf, sizeof(tbuf));
+                type_s = tbuf;
+                size_s = format_size(e.size, e.is_dir);
+            }
         } else if (mode_ == PaneMode::Search) {
             const SearchResult &sr = search_.results()[ui_idx];
             name_s = sr.entry.name.c_str();
@@ -1103,9 +1379,9 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
             size_s = format_size(ti.size, ti.is_dir);
         }
 
-        const char *ico = icon_for_entry(is_dir, ext_s, mode_bits);
+        const char *ico = row_is_parent(ui_idx) ? "undo" : icon_for_entry(is_dir, ext_s, mode_bits);
         gfx::Color ico_col = is_dir ? th.accent : (is_hidden ? th.text_disabled : th.text_secondary);
-        gfx::Color name_col = is_hidden ? th.text_secondary : th.text_primary;
+        gfx::Color name_col = sel ? th.accent : (is_hidden ? th.text_secondary : th.text_primary);
 
         ui::icons().draw(ctx, ico, rc.name_r.x + 12, ry + (ROW_HEIGHT - 16) / 2, 16, ico_col);
 
@@ -1175,11 +1451,17 @@ void FilePane::paint_icons(ui::PaintContext &ctx, gfx::Rect vp) {
 
             bool sel = is_selected(ui_idx);
             bool hov = (idx == hovered_idx_);
+            bool cur = (idx == cursor_idx_);
             if (sel) {
                 ctx.fill_rounded_rect(tr, th.radius_card, th.selection_bg);
-                ctx.stroke_rounded_rect(tr, th.radius_card, 1, th.accent);
+            } else if (cur && active_pane_) {
+                ctx.fill_rounded_rect(tr, th.radius_card, th.accent_subtle);
             } else if (hov) {
                 ctx.fill_rounded_rect(tr, th.radius_card, th.ctrl_hover);
+            }
+            if (cur || sel) {
+                ctx.stroke_rounded_rect(tr, th.radius_card, 1,
+                                        (cur && !active_pane_) ? th.ctrl_border_strong : th.accent);
             }
 
             const char *name_s = "";
@@ -1207,7 +1489,7 @@ void FilePane::paint_icons(ui::PaintContext &ctx, gfx::Rect vp) {
                 is_dir = ti.is_dir;
             }
 
-            const char *ico = icon_for_entry(is_dir, ext_s, mode_bits);
+            const char *ico = row_is_parent(ui_idx) ? "undo" : icon_for_entry(is_dir, ext_s, mode_bits);
             gfx::Color ico_col =
                 is_dir ? th.accent : (is_hidden ? th.text_disabled : th.text_secondary);
             ui::icons().draw(ctx, ico, tr.x + (tr.w - 32) / 2, tr.y + 12, 32, ico_col);
@@ -1219,7 +1501,8 @@ void FilePane::paint_icons(ui::PaintContext &ctx, gfx::Rect vp) {
                     int32_t lx = lbl_r.x + ui::max(0, (lbl_r.w - tm.width) / 2);
                     int32_t ly = lbl_r.y + ui::max(0, (lbl_r.h - lh_c) / 2);
                     ctx.draw_text(*fc, lx, ly, name_s,
-                                  is_hidden ? th.text_secondary : th.text_primary);
+                                  sel ? th.accent
+                                      : (is_hidden ? th.text_secondary : th.text_primary));
                     ctx.pop_clip();
                 }
             }
@@ -1278,23 +1561,20 @@ bool FilePane::on_pointer(const ui::PointerEvent &ev) {
             bool ctrl = (ev.modifiers & ui::MOD_CTRL) != 0;
             bool shift = (ev.modifiers & ui::MOD_SHIFT) != 0;
             if (ctrl) {
-                selected_[static_cast<size_t>(idx)] = selected_[static_cast<size_t>(idx)] ? 0 : 1;
-                cursor_idx_ = idx;
+                selected_[static_cast<size_t>(idx)] ^= 1;
                 anchor_idx_ = idx;
             } else if (shift && anchor_idx_ >= 0 && static_cast<size_t>(anchor_idx_) < n) {
-                for (size_t i = 0; i < n; i++) selected_[i] = 0;
                 int32_t lo = ui::min(anchor_idx_, idx);
                 int32_t hi = ui::max(anchor_idx_, idx);
                 for (int32_t i = lo; i <= hi; i++) {
                     selected_[static_cast<size_t>(i)] = 1;
                 }
-                cursor_idx_ = idx;
             } else {
+                /* Plain click clears marks: the item under the cursor becomes the target. */
                 for (size_t i = 0; i < n; i++) selected_[i] = 0;
-                selected_[static_cast<size_t>(idx)] = 1;
-                cursor_idx_ = idx;
                 anchor_idx_ = idx;
             }
+            cursor_idx_ = idx;
             invalidate();
             if (on_state_changed) on_state_changed();
 
@@ -1401,24 +1681,41 @@ bool FilePane::on_key(const ui::KeyEvent &ev) {
     }
 
     if (target >= 0) {
-        if (selected_.size() != n) resize_selection(n);
-        if (shift && anchor_idx_ >= 0 && anchor_idx_ <= last) {
-            for (size_t i = 0; i < n; i++) selected_[i] = 0;
-            int32_t lo = ui::min(anchor_idx_, target);
-            int32_t hi = ui::max(anchor_idx_, target);
-            for (int32_t i = lo; i <= hi; i++) selected_[static_cast<size_t>(i)] = 1;
-            cursor_idx_ = target;
-        } else {
-            for (size_t i = 0; i < n; i++) selected_[i] = 0;
-            selected_[static_cast<size_t>(target)] = 1;
-            cursor_idx_ = target;
-            anchor_idx_ = target;
-        }
-        ensure_index_visible(target);
-        invalidate();
-        if (on_state_changed) on_state_changed();
+        move_cursor(target, shift);
         return true;
     }
+
+    if (ev.keycode == KEY_ESC && !quick_buf_.empty()) {
+        quick_buf_.clear();
+        invalidate();
+        return true;
+    }
+
+    /* Total Commander marking keys. */
+    if (ev.keycode == KEY_INSERT) {
+        toggle_mark(cur);
+        move_cursor(ui::min(last, cur + 1), false);
+        return true;
+    }
+    if (ev.keycode == KEY_SPACE && !ctrl) {
+        toggle_mark(cur);
+        return true;
+    }
+    if (ev.keycode == KEY_KPPLUS) {
+        select_all();
+        return true;
+    }
+    if (ev.keycode == KEY_KPMINUS) {
+        clear_selection();
+        return true;
+    }
+    if (ev.keycode == KEY_KPASTERISK) {
+        invert_marks();
+        return true;
+    }
+
+    bool alt = (ev.modifiers & ui::MOD_ALT) != 0;
+    if (!ctrl && !alt && quick_search_key(ev)) return true;
 
     return false;
 }

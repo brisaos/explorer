@@ -78,7 +78,8 @@ class ActionToolbar : public ui::Row {
  */
 class FilePane : public ui::Widget {
   public:
-    static constexpr int32_t DUAL_BAR_HEIGHT = 24;
+    static constexpr int32_t DUAL_BAR_HEIGHT = 28;
+    static constexpr int32_t FOOTER_HEIGHT = 24;
     static constexpr int32_t HEADER_HEIGHT = 28;
     static constexpr int32_t ROW_HEIGHT = 30;
     static constexpr int32_t TILE_W = 104;
@@ -131,11 +132,17 @@ class FilePane : public ui::Widget {
     bool active_pane() const { return active_pane_; }
     bool dual_pane_mode() const { return dual_pane_mode_; }
 
-    /* Selection helpers. */
+    /* Selection helpers (Total Commander model): the cursor and the marks are independent.
+     * Marked items are the operation targets; with no marks, the item under the cursor is.
+     * selected_* below always return these effective targets.
+     */
     void clear_selection();
     void select_all();
     void select_single(int32_t idx);
+    void toggle_mark(int32_t idx);
+    void invert_marks();
     bool is_selected(size_t idx) const;
+    size_t marked_count() const;
     size_t selected_count() const;
     uint64_t selected_bytes() const;
     void selected_paths(ui::Vec<ui::String> *out) const;
@@ -144,13 +151,23 @@ class FilePane : public ui::Widget {
     ui::String first_selected_name() const;
     bool first_selected_is_dir() const;
     int32_t cursor_index() const { return cursor_idx_; }
+    /* Path of the row under the cursor (the parent folder for ".."); false if none. */
+    bool cursor_entry(ui::String *path, bool *is_dir) const;
+    void activate_cursor();
+    /* Prefix typed for Total Commander quick search (letters jump to matching names). */
+    const ui::String &quick_search() const { return quick_buf_; }
 
-    /* Content queries. */
+    /* Content queries. visible_count() counts rows, including the ".." row;
+     * item_count() counts real entries only. */
     size_t visible_count() const;
+    size_t item_count() const;
+    bool row_is_parent(size_t idx) const;
     size_t total_count() const;
     const ui::String &current_path() const { return current_path_; }
     const ui::String &error_text() const { return error_text_; }
     ui::String tab_label() const;
+    /* Total Commander-style summary shown in the pane footer. */
+    ui::String footer_text() const;
 
     /* Widget overrides. */
     ui::Size measure(ui::Size available) override;
@@ -183,12 +200,22 @@ class FilePane : public ui::Widget {
         bool show_date = true;
     };
 
+    bool load_directory();
+    void sort_with_parent_row();
     void rebuild_visible();
     void resize_selection(size_t count);
+    bool is_target(size_t idx, bool any_marked) const;
+    void move_cursor(int32_t target, bool extend_marks);
     void push_current_history();
     void activate_index(int32_t idx);
+    bool quick_search_key(const ui::KeyEvent &ev);
+    const char *row_name(size_t idx) const;
 
     gfx::Rect dual_bar_rect() const;
+    gfx::Rect footer_rect() const;
+    int32_t list_top() const;
+    int32_t list_bottom() const;
+    void refresh_disk_space();
     gfx::Rect header_rect() const;
     gfx::Rect viewport_rect() const;
     ColumnLayout compute_columns(int32_t x, int32_t y, int32_t w, int32_t h) const;
@@ -215,6 +242,10 @@ class FilePane : public ui::Widget {
     ui::String filter_query_;
     ui::String error_text_;
 
+    bool disk_valid_;
+    uint64_t disk_free_;
+    uint64_t disk_total_;
+
     ui::Vec<FileEntry> all_entries_;
     ui::Vec<size_t> visible_indices_;
 
@@ -234,6 +265,9 @@ class FilePane : public ui::Widget {
     int32_t scroll_y_;
 
     ui::ScrollBar *vscroll_;
+
+    ui::String quick_buf_;
+    uint32_t quick_time_;
 };
 
 } // namespace explorer

@@ -2,6 +2,7 @@
 #include "drives.hpp"
 #include "file_ops.hpp"
 #include "file_pane.hpp"
+#include "fkey_bar.hpp"
 #include "fs_model.hpp"
 #include "i18n.hpp"
 #include "nav_chrome.hpp"
@@ -536,14 +537,19 @@ void test_ui_widgets_and_interaction() {
     pane_host.layout(640, 420);
 
     assert(pane->navigate(root, false));
-    assert(pane->visible_count() == 4); /* 2 dirs + 2 visible files (.secret hidden) */
+    /* ".." row + 2 dirs + 2 visible files (.secret hidden) */
+    assert(pane->visible_count() == 5 && pane->item_count() == 4);
+    assert(pane->row_is_parent(0) && pane->cursor_index() == 0);
+    assert(pane->selected_count() == 0); /* ".." is never an operation target */
+    assert(strstr(pane->footer_text().c_str(), "2 folders") != nullptr);
+    assert(strstr(pane->footer_text().c_str(), "2 files") != nullptr);
     assert(pane->tab_label() != "");
 
     /* Live zero-I/O filter */
     pane->set_filter_query("readme");
     assert(pane->visible_count() == 1);
     pane->set_filter_query("");
-    assert(pane->visible_count() == 4);
+    assert(pane->visible_count() == 5);
 
     /* Multi-selection via keyboard (Ctrl+A) and Shift+Down */
     pane_host.set_focus(pane, true);
@@ -554,13 +560,54 @@ void test_ui_widgets_and_interaction() {
     assert(pane_host.dispatch_key(k_all));
     assert(pane->selected_count() == 4);
     assert(pane->selected_bytes() == 1600);
+    assert(strstr(pane->footer_text().c_str(), "4 of 4 marked") != nullptr);
 
     ui::Vec<ui::String> sel_paths;
     pane->selected_paths(&sel_paths);
     assert(sel_paths.size() == 4);
 
-    /* Select single item (alpha_dir at index 0) and press Enter to open directory */
-    pane->select_single(0);
+    /* Total Commander marking: cursor moves without marking, Insert marks and advances,
+     * Num* inverts, Num- unmarks; with no marks the cursor item is the only target. */
+    auto press = [&](uint32_t key) {
+        ui::KeyEvent k;
+        k.kind = ui::KeyEventKind::Down;
+        k.keycode = key;
+        return pane_host.dispatch_key(k);
+    };
+    assert(press(KEY_KPMINUS));
+    assert(pane->marked_count() == 0 && pane->selected_count() == 0); /* cursor on ".." */
+    assert(press(KEY_HOME) && pane->cursor_index() == 0);
+    assert(press(KEY_DOWN) && pane->cursor_index() == 1 && pane->marked_count() == 0);
+    assert(pane->selected_count() == 1 && pane->first_selected_name() == "alpha_dir");
+    assert(press(KEY_INSERT) && pane->marked_count() == 1 && pane->cursor_index() == 2);
+    assert(pane->is_selected(1) && !pane->is_selected(2));
+    assert(press(KEY_SPACE) && pane->marked_count() == 2 && pane->cursor_index() == 2);
+    assert(press(KEY_KPASTERISK) && pane->marked_count() == 2);
+    assert(pane->is_selected(3) && pane->is_selected(4) && !pane->is_selected(1));
+    assert(!pane->is_selected(0)); /* ".." cannot be marked */
+
+    /* Quick search: typed letters jump to the first matching name; a prefix with no
+     * match keeps the previous one; Esc clears it. */
+    auto type_char = [&](char c) {
+        ui::KeyEvent k;
+        k.kind = ui::KeyEventKind::Down;
+        k.keycode = KEY_R; /* any letter key: quick search reads utf8 */
+        k.utf8[0] = c;
+        k.utf8_len = 1;
+        return pane_host.dispatch_key(k);
+    };
+    assert(type_char('R') && pane->cursor_index() == 4 && pane->quick_search() == "R");
+    assert(type_char('z') && pane->cursor_index() == 4 && pane->quick_search() == "R");
+    assert(press(KEY_ESC) && pane->quick_search().empty());
+    assert(type_char('b') && pane->cursor_index() == 2);
+    ui::String cur_path;
+    bool cur_dir = false;
+    assert(pane->cursor_entry(&cur_path, &cur_dir) && cur_dir && cur_path == sub_b);
+    assert(press(KEY_ESC));
+    assert(press(KEY_KPMINUS) && pane->marked_count() == 0);
+
+    /* Select single item (alpha_dir at index 1, after "..") and press Enter to open it */
+    pane->select_single(1);
     assert(pane->selected_count() == 1 && pane->first_selected_is_dir());
     ui::KeyEvent k_enter;
     k_enter.kind = ui::KeyEventKind::Down;
@@ -568,6 +615,14 @@ void test_ui_widgets_and_interaction() {
     assert(pane_host.dispatch_key(k_enter));
     assert(pane->current_path() == sub_a);
     assert(pane->can_back() && pane->can_up());
+    assert(pane->cursor_index() == 0 && pane->row_is_parent(0));
+
+    /* Enter on ".." goes up and puts the cursor back on alpha_dir */
+    assert(pane_host.dispatch_key(k_enter));
+    assert(pane->current_path() == explorer::normalize_path(root));
+    assert(pane->cursor_index() == 1 && pane->first_selected_name() == "alpha_dir");
+    pane->select_single(1);
+    assert(pane_host.dispatch_key(k_enter) && pane->current_path() == sub_a);
 
     /* Backspace navigates up, Back/Forward work */
     ui::KeyEvent k_bs;
@@ -575,6 +630,7 @@ void test_ui_widgets_and_interaction() {
     k_bs.keycode = KEY_BACKSPACE;
     assert(pane_host.dispatch_key(k_bs));
     assert(pane->current_path() == explorer::normalize_path(root));
+    assert(pane->cursor_index() == 1);
     assert(pane->go_back(&trash));
     assert(pane->current_path() == sub_a);
     assert(pane->go_forward(&trash));
@@ -584,7 +640,7 @@ void test_ui_widgets_and_interaction() {
     pane->set_view_mode(explorer::ViewMode::Icons);
     assert(pane->view_mode() == explorer::ViewMode::Icons);
     pane->set_show_hidden(true, &trash);
-    assert(pane->visible_count() == 5);
+    assert(pane->visible_count() == 6);
 
     /* Sort toggle flips ascending <-> descending */
     pane->toggle_sort(explorer::SortField::Name);
@@ -650,6 +706,29 @@ void test_ui_widgets_and_interaction() {
     sb_host.set_focus(sb, true);
     assert(sb_host.dispatch_key(k_enter));
     assert(!picked_loc.empty() && !picked_trash);
+
+    /* FunctionKeyBar: clicking a keycap slot runs its command unless it is disabled */
+    ui::WidgetHost fk_host;
+    auto *fk = new explorer::FunctionKeyBar();
+    fk_host.set_root(fk, true);
+    fk_host.layout(700, explorer::FunctionKeyBar::HEIGHT);
+    int32_t fk_last = -1;
+    fk->on_command = [&](explorer::FnCommand c) { fk_last = static_cast<int32_t>(c); };
+    auto click_slot = [&](int32_t slot) {
+        ui::PointerEvent pe;
+        pe.kind = ui::PointerEventKind::Down;
+        pe.button = ui::MouseButton::Left;
+        pe.x = 8 + (684 * slot) / explorer::FunctionKeyBar::COUNT + 20;
+        pe.y = explorer::FunctionKeyBar::HEIGHT / 2;
+        fk->on_pointer(pe);
+    };
+    click_slot(2);
+    assert(fk_last == static_cast<int32_t>(explorer::FnCommand::Copy));
+    fk->set_enabled(explorer::FnCommand::Delete, false);
+    fk_last = -1;
+    click_slot(5);
+    assert(fk_last == -1 && !fk->is_enabled(explorer::FnCommand::Delete));
+    assert(strcmp(explorer::FunctionKeyBar::key_label(explorer::FnCommand::NewFolder), "F7") == 0);
 
     /* StatusBar English and Spanish localization */
     explorer::StatusBar status;
@@ -782,6 +861,10 @@ void test_canvas_render_single_and_dual_pane_themes() {
     toolbar->sync_state(false, true, false, false, explorer::ViewMode::Details, false, 0);
     status->set_mode_hint(false, false);
     host.layout(W, H);
+    /* Custom widgets must report their measured size, or FlexBox collapses them to 0. */
+    assert(tab_bar->bounds().h == explorer::ExplorerTabBar::HEIGHT);
+    assert(sidebar->bounds().w == explorer::SidebarView::WIDTH);
+    assert(status->bounds().h == explorer::StatusBar::HEIGHT);
     {
         gfx::Canvas cv(buf_light_single, W, H, W * 4);
         host.paint(cv, gfx::Rect{0, 0, W, H}, 120u);
@@ -871,4 +954,4 @@ int main() {
     test_canvas_render_single_and_dual_pane_themes();
     printf("[PASS] test_explorer\n");
     return 0;
-}
+}

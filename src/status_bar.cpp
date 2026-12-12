@@ -133,7 +133,8 @@ ui::String StatusBar::right_text() const {
 }
 
 ui::Size StatusBar::measure(ui::Size available) {
-    return apply_constraints(ui::Size{ui::max(240, available.w), HEIGHT});
+    measured_size_ = apply_constraints(ui::Size{ui::max(240, available.w), HEIGHT});
+    return measured_size_;
 }
 
 void StatusBar::paint(ui::PaintContext &ctx) {
@@ -241,7 +242,7 @@ ui::Size NamePromptDialog::measure(ui::Size available) {
 void NamePromptDialog::arrange(gfx::Rect bounds) {
     bounds_ = bounds;
     layout_dirty_ = false;
-    int32_t cw = ui::min(400, ui::max(280, bounds.w - 48));
+    int32_t cw = ui::min(480, ui::max(280, bounds.w - 48));
     int32_t ch = 152;
     card_rect_ = gfx::Rect{bounds.x + (bounds.w - cw) / 2, bounds.y + (bounds.h - ch) / 2, cw, ch};
 

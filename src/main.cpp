@@ -4,6 +4,7 @@
 #include "drives.hpp"
 #include "file_ops.hpp"
 #include "file_pane.hpp"
+#include "fkey_bar.hpp"
 #include "font_manager.hpp"
 #include "fs_model.hpp"
 #include "i18n.hpp"
@@ -21,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -37,7 +39,7 @@ struct Options {
     int32_t height = 600;
     bool maximized = false;
     bool no_anim = false;
-    bool dual_pane = false;
+    bool dual_pane = true;
     explorer::ViewMode view = explorer::ViewMode::Details;
     bool verbose = false;
     const char *start_path = nullptr;
@@ -104,7 +106,7 @@ const char *theme_mode_name(ui::ThemeMode m) {
 void usage() {
     printf("Usage: explorer [--theme light|dark|hc] [--lang en|es] [--accent RRGGBB]\n"
            "                [--text-scale F] [--width W] [--height H] [--maximized]\n"
-           "                [--dual] [--view details|icons] [--no-anim] [-v] [PATH]\n");
+           "                [--single|--dual] [--view details|icons] [--no-anim] [-v] [PATH]\n");
 }
 
 ui::String default_start_dir() {
@@ -125,6 +127,8 @@ enum class PromptAction : uint8_t {
     None = 0,
     NewFolder = 1,
     Rename = 2,
+    CopyTo = 3,
+    MoveTo = 4,
 };
 
 enum class ConfirmAction : uint8_t {
@@ -157,6 +161,7 @@ struct ExplorerController {
     explorer::ActionToolbar *toolbar = nullptr;
     explorer::SidebarView *sidebar = nullptr;
     ui::Row *panes_row = nullptr;
+    explorer::FunctionKeyBar *fkey_bar = nullptr;
     explorer::StatusBar *status_bar = nullptr;
 
     explorer::OpProgressDialog op_dialog;
@@ -166,7 +171,7 @@ struct ExplorerController {
 
     ui::Vec<TabState> tabs;
     int32_t active_tab = -1;
-    bool dual_pane = false;
+    bool dual_pane = true;
     explorer::ViewMode view_mode = explorer::ViewMode::Details;
     bool show_hidden = false;
     bool ready_printed = false;
@@ -177,6 +182,7 @@ struct ExplorerController {
 
     PromptAction prompt_action = PromptAction::None;
     ui::String prompt_target;
+    ui::Vec<ui::String> prompt_sources;
 
     ConfirmAction confirm_action = ConfirmAction::None;
     ui::Vec<ui::String> confirm_targets;
@@ -348,6 +354,33 @@ struct ExplorerController {
         }
     }
 
+    /* Ctrl+U: exchanges the left and right panels (folders and histories). */
+    void swap_panels() {
+        if (!dual_pane || active_tab < 0 || static_cast<size_t>(active_tab) >= tabs.size()) return;
+        TabState &t = tabs[static_cast<size_t>(active_tab)];
+        explorer::FilePane *tmp = t.left;
+        t.left = t.right;
+        t.right = tmp;
+        wire_pane(t.left, false);
+        wire_pane(t.right, true);
+        mount_active_tab();
+        sync_ui();
+        if (explorer::FilePane *p = active_pane()) host.set_focus(p, false);
+    }
+
+    /* Ctrl+Left/Right: shows the folder under the cursor (or the current folder)
+     * in the left or right panel. */
+    void open_in_side(bool right) {
+        if (!dual_pane || active_tab < 0 || static_cast<size_t>(active_tab) >= tabs.size()) return;
+        explorer::FilePane *src = active_pane();
+        if (!src || src->is_trash_view()) return;
+        TabState &t = tabs[static_cast<size_t>(active_tab)];
+        ui::String path;
+        bool is_dir = false;
+        if (!src->cursor_entry(&path, &is_dir) || !is_dir) path = src->current_path();
+        (right ? t.right : t.left)->navigate(path.c_str(), true);
+    }
+
     void toggle_view_mode() {
         view_mode = (view_mode == explorer::ViewMode::Details) ? explorer::ViewMode::Icons
                                                                : explorer::ViewMode::Details;
@@ -437,8 +470,20 @@ struct ExplorerController {
                                 view_mode, show_hidden, trash_item_count);
         }
 
+        if (fkey_bar) {
+            bool files = !p->is_trash_view();
+            bool targets = p->selected_count() > 0;
+            fkey_bar->set_enabled(explorer::FnCommand::View, files && targets);
+            fkey_bar->set_enabled(explorer::FnCommand::Edit, files && targets);
+            fkey_bar->set_enabled(explorer::FnCommand::Copy, files && targets);
+            fkey_bar->set_enabled(explorer::FnCommand::Move, files && targets);
+            fkey_bar->set_enabled(explorer::FnCommand::NewFolder, files);
+            fkey_bar->set_enabled(explorer::FnCommand::Delete, targets);
+        }
+
         if (status_bar) {
-            status_bar->set_counts(p->visible_count(), p->selected_count(), p->selected_bytes());
+            size_t marks = p->marked_count();
+            status_bar->set_counts(p->item_count(), marks, marks > 0 ? p->selected_bytes() : 0);
             status_bar->set_search_status(p->is_search_mode(), p->is_search_running(),
                                           p->visible_count(), p->search_scanned(),
                                           p->search_truncated());
@@ -518,16 +563,55 @@ struct ExplorerController {
         start_file_op(k, clip_paths, p->current_path().c_str(), clip_mode == ClipboardMode::Cut);
     }
 
+    /* F5/F6: asks for the target folder (the other pane's folder by default, editable)
+     * before copying or moving the targets, like Total Commander. */
     void copy_or_move_other_pane(bool move) {
-        if (!dual_pane) return;
         explorer::FilePane *src = active_pane();
-        explorer::FilePane *dst = other_pane();
-        if (!src || !dst || src->is_trash_view() || dst->is_trash_view()) return;
+        if (!src || src->is_trash_view()) return;
         ui::Vec<ui::String> paths;
         src->selected_paths(&paths);
         if (paths.empty()) return;
-        start_file_op(move ? explorer::OpKind::Move : explorer::OpKind::Copy, paths,
-                      dst->current_path().c_str(), false);
+        explorer::FilePane *dst = dual_pane ? other_pane() : nullptr;
+        ui::String target =
+            (dst && !dst->is_trash_view()) ? dst->current_path() : src->current_path();
+
+        prompt_action = move ? PromptAction::MoveTo : PromptAction::CopyTo;
+        prompt_target = src->current_path();
+        ui::String title;
+        if (paths.size() == 1) {
+            ui::String name = src->first_selected_name();
+            title = ui::String::format(
+                "%s \"%s\" %s", move ? explorer::loc_str("Move", "Mover")
+                                     : explorer::loc_str("Copy", "Copiar"),
+                name.c_str(), explorer::loc_str("to:", "a:"));
+        } else {
+            title = ui::String::format(
+                "%s %zu %s", move ? explorer::loc_str("Move", "Mover")
+                                  : explorer::loc_str("Copy", "Copiar"),
+                paths.size(), explorer::loc_str("items to:", "elementos a:"));
+        }
+        prompt_sources = ui::move(paths);
+        prompt_dialog.show(&host, title.c_str(), target.c_str(),
+                           move ? explorer::loc_str("Move", "Mover")
+                                : explorer::loc_str("Copy", "Copiar"));
+    }
+
+    /* Runs the confirmed F5/F6 operation; relative targets resolve against base_dir. */
+    bool copy_move_to(bool move, const char *base_dir, const char *target, ui::String *err) {
+        ui::String dir = (target && target[0] == '/') ? explorer::normalize_path(target)
+                                                     : explorer::join_path(base_dir, target);
+        dir = explorer::normalize_path(dir.c_str());
+        struct stat st;
+        if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+            *err = ui::String::format("%s: %s",
+                                      explorer::loc_str("Target folder does not exist",
+                                                        "La carpeta de destino no existe"),
+                                      dir.c_str());
+            return false;
+        }
+        start_file_op(move ? explorer::OpKind::Move : explorer::OpKind::Copy, prompt_sources,
+                      dir.c_str(), false);
+        return true;
     }
 
     void request_new_folder() {
@@ -631,6 +715,56 @@ struct ExplorerController {
         confirm_dialog.set_buttons(explorer::loc_str("Empty Trash", "Vaciar"),
                                    explorer::loc_str("Cancel", "Cancelar"));
         confirm_dialog.show(&host);
+    }
+
+    /* F3/F4: opens the target file with its app, or with the "editor" app for F4.
+     * F3 on a folder enters it. */
+    void view_or_edit(bool edit) {
+        explorer::FilePane *p = active_pane();
+        if (!p || p->is_trash_view() || p->selected_count() == 0) return;
+        ui::String path = p->first_selected_path();
+        if (p->first_selected_is_dir()) {
+            if (!edit) p->navigate(path.c_str(), true);
+            return;
+        }
+        ui::String err;
+        const explorer::AppEntry *ed = edit ? assoc.find_by_id("editor") : nullptr;
+        bool ok = ed ? explorer::AppAssociations::spawn_command(
+                           ed->format_exec(path.c_str(), true).c_str(), p->current_path().c_str(),
+                           &err)
+                     : assoc.launch_file(path.c_str(), false, nullptr, &err);
+        if (!ok && status_bar) {
+            status_bar->set_notice(
+                err.empty() ? explorer::loc_str("No associated app", "Sin aplicación asociada")
+                            : err.c_str(),
+                true);
+        }
+    }
+
+    void run_fn_command(explorer::FnCommand cmd) {
+        switch (cmd) {
+        case explorer::FnCommand::View:
+            view_or_edit(false);
+            break;
+        case explorer::FnCommand::Edit:
+            view_or_edit(true);
+            break;
+        case explorer::FnCommand::Copy:
+            copy_or_move_other_pane(false);
+            break;
+        case explorer::FnCommand::Move:
+            copy_or_move_other_pane(true);
+            break;
+        case explorer::FnCommand::NewFolder:
+            request_new_folder();
+            break;
+        case explorer::FnCommand::Delete:
+            request_trash_or_delete();
+            break;
+        case explorer::FnCommand::Exit:
+            app.quit(0);
+            break;
+        }
     }
 
     void open_terminal_here() {
@@ -749,7 +883,7 @@ struct ExplorerController {
             ctx_menu.add_item(ui::MenuItem::sep());
             ctx_menu.add_item(ui::MenuItem::action(
                 explorer::loc_str("New Folder", "Nueva carpeta"),
-                [this]() { request_new_folder(); }, "Ctrl+Shift+N"));
+                [this]() { request_new_folder(); }, "F7"));
             ctx_menu.add_item(ui::MenuItem::action(explorer::loc_str("Rename", "Renombrar"),
                                                    [this]() { request_rename(); }, "F2", has_sel));
             ctx_menu.add_item(ui::MenuItem::action(
@@ -825,7 +959,14 @@ struct ExplorerController {
             if (nav_bar) nav_bar->focus_search();
             return true;
         }
-        if (!ctrl && !alt && !shift && ev.keycode == KEY_F3) {
+        if (alt && !ctrl && ev.keycode == KEY_F7) {
+            if (nav_bar) {
+                nav_bar->set_recursive_mode(true);
+                nav_bar->focus_search();
+            }
+            return true;
+        }
+        if (ctrl && shift && !alt && ev.keycode == KEY_D) {
             toggle_dual_pane();
             return true;
         }
@@ -874,6 +1015,31 @@ struct ExplorerController {
             return false;
         }
 
+        /* Total Commander panel commands. */
+        if (ctrl && !alt && !shift && ev.keycode == KEY_U) {
+            swap_panels();
+            return true;
+        }
+        if (ctrl && !alt && !shift && (ev.keycode == KEY_LEFT || ev.keycode == KEY_RIGHT)) {
+            open_in_side(ev.keycode == KEY_RIGHT);
+            return true;
+        }
+        if (ctrl && !alt && ev.keycode == KEY_BACKSLASH) {
+            if (explorer::FilePane *p = active_pane()) p->navigate("/", true);
+            return true;
+        }
+        if (ctrl && !alt && ev.keycode == KEY_PAGEUP) {
+            if (explorer::FilePane *p = active_pane()) p->go_up();
+            return true;
+        }
+        if (ctrl && !alt && ev.keycode == KEY_PAGEDOWN) {
+            explorer::FilePane *p = active_pane();
+            ui::String path;
+            bool is_dir = false;
+            if (p && p->cursor_entry(&path, &is_dir) && is_dir) p->activate_cursor();
+            return true;
+        }
+
         if (!ctrl && !alt && !shift && ev.keycode == KEY_TAB && dual_pane) {
             explorer::FilePane *ap = active_pane();
             if (host.focused() == nullptr || host.focused() == ap) {
@@ -881,22 +1047,38 @@ struct ExplorerController {
                 return true;
             }
         }
-        if (!ctrl && !alt && !shift && ev.keycode == KEY_F5) {
-            explorer::FilePane *p = active_pane();
-            explorer::FilePane *o = other_pane();
-            if (dual_pane && p && o && !p->is_trash_view() && !o->is_trash_view() &&
-                p->selected_count() > 0) {
-                copy_or_move_other_pane(false);
-            } else {
-                refresh_all();
+        /* Total Commander function keys. */
+        if (!ctrl && !alt && !shift) {
+            switch (ev.keycode) {
+            case KEY_F3:
+                run_fn_command(explorer::FnCommand::View);
+                return true;
+            case KEY_F4:
+                run_fn_command(explorer::FnCommand::Edit);
+                return true;
+            case KEY_F5:
+                run_fn_command(explorer::FnCommand::Copy);
+                return true;
+            case KEY_F6:
+                run_fn_command(explorer::FnCommand::Move);
+                return true;
+            case KEY_F7:
+                run_fn_command(explorer::FnCommand::NewFolder);
+                return true;
+            case KEY_F8:
+                run_fn_command(explorer::FnCommand::Delete);
+                return true;
+            default:
+                break;
             }
+        }
+        if (shift && !ctrl && !alt && ev.keycode == KEY_F6) {
+            request_rename();
             return true;
         }
-        if (!ctrl && !alt && !shift && ev.keycode == KEY_F6) {
-            if (dual_pane) {
-                copy_or_move_other_pane(true);
-                return true;
-            }
+        if (shift && !ctrl && !alt && ev.keycode == KEY_F8) {
+            request_permanent_delete();
+            return true;
         }
         if (ctrl && !alt && ev.keycode == KEY_C) {
             copy_to_clipboard(false);
@@ -980,6 +1162,8 @@ int main(int argc, char **argv) {
             opts.no_anim = true;
         } else if (strcmp(argv[i], "--dual") == 0) {
             opts.dual_pane = true;
+        } else if (strcmp(argv[i], "--single") == 0) {
+            opts.dual_pane = false;
         } else if (strcmp(argv[i], "--view") == 0 && i + 1 < argc) {
             const char *v = argv[++i];
             if (strcmp(v, "icons") == 0) {
@@ -1227,6 +1411,10 @@ int main(int argc, char **argv) {
     body->add_child(content_row);
     ctl.root->add_child(body);
 
+    ctl.fkey_bar = new explorer::FunctionKeyBar();
+    ctl.fkey_bar->on_command = [&ctl](explorer::FnCommand cmd) { ctl.run_fn_command(cmd); };
+    ctl.root->add_child(ctl.fkey_bar);
+
     ctl.status_bar = new explorer::StatusBar();
     ctl.root->add_child(ctl.status_bar);
 
@@ -1262,12 +1450,27 @@ int main(int argc, char **argv) {
     ctl.prompt_dialog.on_submit = [&ctl](const ui::String &val) {
         ui::String err;
         bool ok = false;
-        if (ctl.prompt_action == PromptAction::NewFolder) {
+        PromptAction act = ctl.prompt_action;
+        ctl.prompt_action = PromptAction::None;
+        if (act == PromptAction::CopyTo || act == PromptAction::MoveTo) {
+            /* The file operation reports progress and refreshes when it finishes. */
+            if (!ctl.copy_move_to(act == PromptAction::MoveTo, ctl.prompt_target.c_str(),
+                                  val.c_str(), &err) &&
+                ctl.status_bar) {
+                ctl.status_bar->set_notice(err.c_str(), true);
+            }
+            ctl.prompt_sources.clear();
+            ctl.prompt_target.clear();
+            if (!ctl.op_queue.active()) {
+                if (explorer::FilePane *ap = ctl.active_pane()) ctl.host.set_focus(ap, false);
+            }
+            return;
+        }
+        if (act == PromptAction::NewFolder) {
             ok = explorer::create_folder(ctl.prompt_target.c_str(), val.c_str(), nullptr, &err);
-        } else if (ctl.prompt_action == PromptAction::Rename) {
+        } else if (act == PromptAction::Rename) {
             ok = explorer::rename_entry(ctl.prompt_target.c_str(), val.c_str(), nullptr, &err);
         }
-        ctl.prompt_action = PromptAction::None;
         ctl.prompt_target.clear();
         ctl.refresh_all();
         if (ctl.status_bar) {
@@ -1284,6 +1487,7 @@ int main(int argc, char **argv) {
     ctl.prompt_dialog.on_cancel = [&ctl]() {
         ctl.prompt_action = PromptAction::None;
         ctl.prompt_target.clear();
+        ctl.prompt_sources.clear();
         if (explorer::FilePane *ap = ctl.active_pane()) {
             ctl.host.set_focus(ap, false);
         }
