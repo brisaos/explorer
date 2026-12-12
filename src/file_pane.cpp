@@ -313,16 +313,9 @@ bool FilePane::navigate(const char *path, bool push_history) {
     mode_ = PaneMode::Directory;
     current_path_ = ui::move(norm);
     filter_query_.clear();
-    error_text_.clear();
-    all_entries_.clear();
-
-    ui::String err;
-    bool ok = read_directory(current_path_.c_str(), show_hidden_, &all_entries_, &err);
-    if (ok) {
-        sort_entries(all_entries_, sort_field_, sort_order_);
-    } else {
-        error_text_ = ui::move(err);
-    }
+    cursor_idx_ = -1;
+    anchor_idx_ = -1;
+    bool ok = load_directory();
 
     scroll_y_ = 0;
     rebuild_visible();
@@ -338,6 +331,8 @@ bool FilePane::navigate_trash(const TrashManager &trash, bool push_history) {
 
     mode_ = PaneMode::Trash;
     filter_query_.clear();
+    cursor_idx_ = -1;
+    anchor_idx_ = -1;
     error_text_.clear();
     trash_items_.clear();
     trash.list_items(&trash_items_);
@@ -364,16 +359,7 @@ bool FilePane::refresh(const TrashManager *trash) {
         mode_ = PaneMode::Directory;
     }
 
-    error_text_.clear();
-    all_entries_.clear();
-    ui::String err;
-    bool ok = read_directory(current_path_.c_str(), show_hidden_, &all_entries_, &err);
-    if (ok) {
-        sort_entries(all_entries_, sort_field_, sort_order_);
-    } else {
-        error_text_ = ui::move(err);
-    }
-
+    bool ok = load_directory();
     rebuild_visible();
     if (on_state_changed) on_state_changed();
     return ok;
@@ -422,8 +408,16 @@ bool FilePane::go_up() {
         return true;
     }
     if (current_path_ == "/") return false;
+    ui::String child(basename_ptr(current_path_.c_str()));
     ui::String p = parent_path(current_path_.c_str());
-    return navigate(p.c_str(), true);
+    if (!navigate(p.c_str(), true)) return false;
+    for (size_t i = 0; i < visible_indices_.size(); i++) {
+        if (all_entries_[visible_indices_[i]].name == child) {
+            select_single(static_cast<int32_t>(i));
+            break;
+        }
+    }
+    return true;
 }
 
 void FilePane::set_filter_query(const char *query) {
@@ -486,7 +480,7 @@ void FilePane::set_sort(SortField field, SortOrder order) {
     sort_field_ = field;
     sort_order_ = order;
     if (mode_ == PaneMode::Directory) {
-        sort_entries(all_entries_, sort_field_, sort_order_);
+        sort_with_parent_row();
         rebuild_visible();
         if (on_state_changed) on_state_changed();
     } else {
@@ -520,6 +514,39 @@ void FilePane::set_active_pane(bool active, bool dual_pane_mode) {
         sync_scrollbar();
         invalidate();
     }
+}
+
+/* Reads current_path_, sorts it and prepends the synthetic ".." row (except at "/"). */
+bool FilePane::load_directory() {
+    error_text_.clear();
+    all_entries_.clear();
+    ui::String err;
+    bool ok = read_directory(current_path_.c_str(), show_hidden_, &all_entries_, &err);
+    if (!ok) {
+        error_text_ = ui::move(err);
+    }
+    if (current_path_ != "/") {
+        FileEntry up;
+        up.name = "..";
+        up.full_path = parent_path(current_path_.c_str());
+        up.is_dir = true;
+        up.is_parent = true;
+        all_entries_.insert(0, ui::move(up));
+    }
+    sort_with_parent_row();
+    return ok;
+}
+
+/* Sorts the real entries while keeping the ".." row pinned at the top. */
+void FilePane::sort_with_parent_row() {
+    if (all_entries_.empty() || !all_entries_[0].is_parent) {
+        sort_entries(all_entries_, sort_field_, sort_order_);
+        return;
+    }
+    FileEntry up = ui::move(all_entries_[0]);
+    all_entries_.erase(0);
+    sort_entries(all_entries_, sort_field_, sort_order_);
+    all_entries_.insert(0, ui::move(up));
 }
 
 void FilePane::rebuild_visible() {
@@ -623,26 +650,29 @@ void FilePane::invert_marks() {
 }
 
 bool FilePane::is_selected(size_t idx) const {
-    return idx < selected_.size() && selected_[idx] != 0;
+    return idx < selected_.size() && selected_[idx] != 0 && !row_is_parent(idx);
 }
 
 size_t FilePane::marked_count() const {
     size_t c = 0;
     for (size_t i = 0; i < selected_.size(); i++) {
-        if (selected_[i]) c++;
+        if (is_selected(i)) c++;
     }
     return c;
 }
 
 bool FilePane::is_target(size_t idx, bool any_marked) const {
     if (any_marked) return is_selected(idx);
-    return cursor_idx_ >= 0 && idx == static_cast<size_t>(cursor_idx_);
+    return cursor_idx_ >= 0 && idx == static_cast<size_t>(cursor_idx_) && !row_is_parent(idx);
 }
 
 size_t FilePane::selected_count() const {
     size_t marks = marked_count();
     if (marks > 0) return marks;
-    return (cursor_idx_ >= 0 && static_cast<size_t>(cursor_idx_) < visible_count()) ? 1 : 0;
+    return (cursor_idx_ >= 0 && static_cast<size_t>(cursor_idx_) < visible_count() &&
+            !row_is_parent(static_cast<size_t>(cursor_idx_)))
+               ? 1
+               : 0;
 }
 
 /* Moves the cursor; with extend_marks every item passed over (inclusive) gets marked. */
@@ -752,6 +782,16 @@ size_t FilePane::visible_count() const {
     if (mode_ == PaneMode::Directory) return visible_indices_.size();
     if (mode_ == PaneMode::Search) return search_.results().size();
     return trash_visible_.size();
+}
+
+bool FilePane::row_is_parent(size_t idx) const {
+    return mode_ == PaneMode::Directory && idx < visible_indices_.size() &&
+           all_entries_[visible_indices_[idx]].is_parent;
+}
+
+size_t FilePane::item_count() const {
+    size_t n = visible_count();
+    return (n > 0 && row_is_parent(0)) ? n - 1 : n;
 }
 
 size_t FilePane::total_count() const {
@@ -948,7 +988,9 @@ void FilePane::activate_index(int32_t idx) {
     const FileEntry &e = (mode_ == PaneMode::Directory)
                              ? all_entries_[visible_indices_[static_cast<size_t>(idx)]]
                              : search_.results()[static_cast<size_t>(idx)].entry;
-    if (e.is_dir) {
+    if (e.is_parent) {
+        go_up();
+    } else if (e.is_dir) {
         navigate(e.full_path.c_str(), true);
     } else if (on_open_file) {
         on_open_file(e.full_path.c_str(), false);
@@ -1141,11 +1183,15 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
             is_hidden = e.is_hidden;
             ext_s = e.ext.c_str();
             mode_bits = e.mode;
-            if (hc.show_date) date_s = format_mtime(e.mtime);
-            char tbuf[32];
-            format_type_label(e, tbuf, sizeof(tbuf));
-            type_s = tbuf;
-            size_s = format_size(e.size, e.is_dir);
+            if (e.is_parent) {
+                type_s = loc_str("Parent folder", "Carpeta superior");
+            } else {
+                if (hc.show_date) date_s = format_mtime(e.mtime);
+                char tbuf[32];
+                format_type_label(e, tbuf, sizeof(tbuf));
+                type_s = tbuf;
+                size_s = format_size(e.size, e.is_dir);
+            }
         } else if (mode_ == PaneMode::Search) {
             const SearchResult &sr = search_.results()[ui_idx];
             name_s = sr.entry.name.c_str();
@@ -1165,7 +1211,7 @@ void FilePane::paint_details(ui::PaintContext &ctx, gfx::Rect vp) {
             size_s = format_size(ti.size, ti.is_dir);
         }
 
-        const char *ico = icon_for_entry(is_dir, ext_s, mode_bits);
+        const char *ico = row_is_parent(ui_idx) ? "undo" : icon_for_entry(is_dir, ext_s, mode_bits);
         gfx::Color ico_col = is_dir ? th.accent : (is_hidden ? th.text_disabled : th.text_secondary);
         gfx::Color name_col = sel ? th.accent : (is_hidden ? th.text_secondary : th.text_primary);
 
@@ -1275,7 +1321,7 @@ void FilePane::paint_icons(ui::PaintContext &ctx, gfx::Rect vp) {
                 is_dir = ti.is_dir;
             }
 
-            const char *ico = icon_for_entry(is_dir, ext_s, mode_bits);
+            const char *ico = row_is_parent(ui_idx) ? "undo" : icon_for_entry(is_dir, ext_s, mode_bits);
             gfx::Color ico_col =
                 is_dir ? th.accent : (is_hidden ? th.text_disabled : th.text_secondary);
             ui::icons().draw(ctx, ico, tr.x + (tr.w - 32) / 2, tr.y + 12, 32, ico_col);

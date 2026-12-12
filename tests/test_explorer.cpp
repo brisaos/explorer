@@ -536,14 +536,17 @@ void test_ui_widgets_and_interaction() {
     pane_host.layout(640, 420);
 
     assert(pane->navigate(root, false));
-    assert(pane->visible_count() == 4); /* 2 dirs + 2 visible files (.secret hidden) */
+    /* ".." row + 2 dirs + 2 visible files (.secret hidden) */
+    assert(pane->visible_count() == 5 && pane->item_count() == 4);
+    assert(pane->row_is_parent(0) && pane->cursor_index() == 0);
+    assert(pane->selected_count() == 0); /* ".." is never an operation target */
     assert(pane->tab_label() != "");
 
     /* Live zero-I/O filter */
     pane->set_filter_query("readme");
     assert(pane->visible_count() == 1);
     pane->set_filter_query("");
-    assert(pane->visible_count() == 4);
+    assert(pane->visible_count() == 5);
 
     /* Multi-selection via keyboard (Ctrl+A) and Shift+Down */
     pane_host.set_focus(pane, true);
@@ -568,18 +571,20 @@ void test_ui_widgets_and_interaction() {
         return pane_host.dispatch_key(k);
     };
     assert(press(KEY_KPMINUS));
-    assert(pane->marked_count() == 0 && pane->selected_count() == 1);
+    assert(pane->marked_count() == 0 && pane->selected_count() == 0); /* cursor on ".." */
     assert(press(KEY_HOME) && pane->cursor_index() == 0);
     assert(press(KEY_DOWN) && pane->cursor_index() == 1 && pane->marked_count() == 0);
+    assert(pane->selected_count() == 1 && pane->first_selected_name() == "alpha_dir");
     assert(press(KEY_INSERT) && pane->marked_count() == 1 && pane->cursor_index() == 2);
     assert(pane->is_selected(1) && !pane->is_selected(2));
     assert(press(KEY_SPACE) && pane->marked_count() == 2 && pane->cursor_index() == 2);
     assert(press(KEY_KPASTERISK) && pane->marked_count() == 2);
-    assert(pane->is_selected(0) && pane->is_selected(3) && !pane->is_selected(1));
+    assert(pane->is_selected(3) && pane->is_selected(4) && !pane->is_selected(1));
+    assert(!pane->is_selected(0)); /* ".." cannot be marked */
     assert(press(KEY_KPMINUS) && pane->marked_count() == 0);
 
-    /* Select single item (alpha_dir at index 0) and press Enter to open directory */
-    pane->select_single(0);
+    /* Select single item (alpha_dir at index 1, after "..") and press Enter to open it */
+    pane->select_single(1);
     assert(pane->selected_count() == 1 && pane->first_selected_is_dir());
     ui::KeyEvent k_enter;
     k_enter.kind = ui::KeyEventKind::Down;
@@ -587,6 +592,14 @@ void test_ui_widgets_and_interaction() {
     assert(pane_host.dispatch_key(k_enter));
     assert(pane->current_path() == sub_a);
     assert(pane->can_back() && pane->can_up());
+    assert(pane->cursor_index() == 0 && pane->row_is_parent(0));
+
+    /* Enter on ".." goes up and puts the cursor back on alpha_dir */
+    assert(pane_host.dispatch_key(k_enter));
+    assert(pane->current_path() == explorer::normalize_path(root));
+    assert(pane->cursor_index() == 1 && pane->first_selected_name() == "alpha_dir");
+    pane->select_single(1);
+    assert(pane_host.dispatch_key(k_enter) && pane->current_path() == sub_a);
 
     /* Backspace navigates up, Back/Forward work */
     ui::KeyEvent k_bs;
@@ -594,6 +607,7 @@ void test_ui_widgets_and_interaction() {
     k_bs.keycode = KEY_BACKSPACE;
     assert(pane_host.dispatch_key(k_bs));
     assert(pane->current_path() == explorer::normalize_path(root));
+    assert(pane->cursor_index() == 1);
     assert(pane->go_back(&trash));
     assert(pane->current_path() == sub_a);
     assert(pane->go_forward(&trash));
@@ -603,7 +617,7 @@ void test_ui_widgets_and_interaction() {
     pane->set_view_mode(explorer::ViewMode::Icons);
     assert(pane->view_mode() == explorer::ViewMode::Icons);
     pane->set_show_hidden(true, &trash);
-    assert(pane->visible_count() == 5);
+    assert(pane->visible_count() == 6);
 
     /* Sort toggle flips ascending <-> descending */
     pane->toggle_sort(explorer::SortField::Name);
@@ -890,4 +904,4 @@ int main() {
     test_canvas_render_single_and_dual_pane_themes();
     printf("[PASS] test_explorer\n");
     return 0;
-}
+}

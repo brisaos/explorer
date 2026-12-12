@@ -26,6 +26,7 @@ struct FileEntry {
     bool is_dir = false;
     bool is_symlink = false;
     bool is_hidden = false;
+    bool is_parent = false; /* synthetic ".." row added by FilePane, never on disk */
     uint64_t size = 0;
     int64_t mtime = 0;
     uint32_t mode = 0;

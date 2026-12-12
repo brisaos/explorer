@@ -151,8 +151,11 @@ class FilePane : public ui::Widget {
     bool first_selected_is_dir() const;
     int32_t cursor_index() const { return cursor_idx_; }
 
-    /* Content queries. */
+    /* Content queries. visible_count() counts rows, including the ".." row;
+     * item_count() counts real entries only. */
     size_t visible_count() const;
+    size_t item_count() const;
+    bool row_is_parent(size_t idx) const;
     size_t total_count() const;
     const ui::String &current_path() const { return current_path_; }
     const ui::String &error_text() const { return error_text_; }
@@ -189,6 +192,8 @@ class FilePane : public ui::Widget {
         bool show_date = true;
     };
 
+    bool load_directory();
+    void sort_with_parent_row();
     void rebuild_visible();
     void resize_selection(size_t count);
     bool is_target(size_t idx, bool any_marked) const;

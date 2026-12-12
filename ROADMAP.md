@@ -41,3 +41,4 @@ Native dual-pane file explorer for **BrisaOS** (Roadmap task **11.2**), built wi
 
 ### Stage 5 — Total Commander Workflow, Modern Look
 - [x] **5.1** Cursor and marks are independent (Total Commander model): arrows move the cursor without marking, `Insert` marks and advances, `Space` toggles, `Shift`+arrows mark the passed range, Numpad `+` / `-` / `*` mark all / unmark all / invert. Operations act on the marked items, or on the item under the cursor when nothing is marked. Marked names are drawn in the accent color; the cursor is an accent outline (dimmed in the inactive pane).
+- [x] **5.2** `..` parent row pinned at the top of every folder except `/` (never marked or used as an operation target). `Enter` on it, `Backspace` and *Up* go to the parent folder and put the cursor back on the folder you came from. Status bar counts exclude the `..` row.
