@@ -298,6 +298,24 @@ void test_app_associations() {
     assert(ed2 != nullptr && ed2->name == "Custom Editor");
     assert(ed2->format_exec("/tmp/a.txt", true) == "/bin/custom-ed '/tmp/a.txt'");
 
+    /* settings.conf assoc.* overrides take precedence over .app defaults for MIME & extension. */
+    ui::String alt_path = explorer::join_path(ov_dir, "alt.app");
+    f = fopen(alt_path.c_str(), "w");
+    assert(f != nullptr);
+    fprintf(f, "id = alt\nname = Alt Viewer\nexec = /bin/alt %%f\n");
+    fclose(f);
+    assert(assoc.load_directory(ov_dir) == 2);
+
+    ui::String conf_path = explorer::join_path(ov_dir, "settings.conf");
+    f = fopen(conf_path.c_str(), "w");
+    assert(f != nullptr);
+    fprintf(f, "# BrisaOS Settings Configuration\nassoc.text_plain = alt\nassoc..png = editor\n");
+    fclose(f);
+    assert(assoc.load_overrides(conf_path.c_str()));
+    assert(assoc.find_for_file("/tmp/notes.cpp", false) == assoc.find_by_id("alt"));
+    assert(assoc.find_for_file("/tmp/pic.PNG", false) == ed2);
+    assert(assoc.find_for_file("/tmp/pic.svg", false) == assoc.find_by_id("viewer"));
+
     ui::String err;
     assert(explorer::remove_recursive(app_dir, &err));
     assert(explorer::remove_recursive(ov_dir, &err));
@@ -954,4 +972,4 @@ int main() {
     test_canvas_render_single_and_dual_pane_themes();
     printf("[PASS] test_explorer\n");
     return 0;
-}
+}
