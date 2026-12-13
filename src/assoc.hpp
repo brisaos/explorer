@@ -40,13 +40,17 @@ class AppAssociations {
   public:
     AppAssociations() = default;
 
-    void clear() { apps_.clear(); }
+    void clear() {
+        apps_.clear();
+        overrides_.clear();
+    }
     size_t count() const { return apps_.size(); }
     const ui::Vec<AppEntry> &apps() const { return apps_; }
 
     static bool parse_file(const char *path, AppEntry *out);
 
     size_t load_directory(const char *dir_path);
+    bool load_overrides(const char *settings_conf_path);
     size_t load_defaults();
     void register_app(AppEntry entry);
 
@@ -67,7 +71,15 @@ class AppAssociations {
     bool launch_terminal(const char *dir_path, ui::String *out_err = nullptr) const;
 
   private:
+    struct AssocOverride {
+        ui::String key;
+        ui::String app_id;
+    };
+
+    const AppEntry *find_override(const char *mime_or_ext) const;
+
     ui::Vec<AppEntry> apps_;
+    ui::Vec<AssocOverride> overrides_;
 };
 
 } // namespace explorer

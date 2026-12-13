@@ -99,6 +99,18 @@ ui::String file_extension_of(const char *path) {
     return normalize_ext(dot + 1);
 }
 
+ui::String assoc_override_key(const char *mime_or_ext) {
+    ui::String out("assoc.");
+    if (!mime_or_ext) return out;
+    for (size_t i = 0; mime_or_ext[i]; i++) {
+        char c = ascii_lower(mime_or_ext[i]);
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '.' || c == '_' || c == '-';
+        out.push_back(ok ? c : '_');
+    }
+    return out;
+}
+
 } // namespace
 
 ui::String shell_quote_arg(const char *s) {
@@ -280,7 +292,72 @@ size_t AppAssociations::load_defaults() {
         ui::String user_dir = join_path(home, ".local/share/apps");
         n += load_directory(user_dir.c_str());
     }
+    const char *env_conf = getenv("BRISA_SETTINGS_CONF");
+    if (env_conf && env_conf[0]) {
+        load_overrides(env_conf);
+    } else {
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        if (xdg && xdg[0]) {
+            ui::String p = join_path(xdg, "brisa/settings.conf");
+            load_overrides(p.c_str());
+        } else if (home && home[0]) {
+            ui::String p = join_path(home, ".config/brisa/settings.conf");
+            load_overrides(p.c_str());
+        }
+    }
     return n;
+}
+
+bool AppAssociations::load_overrides(const char *settings_conf_path) {
+    if (!settings_conf_path || !settings_conf_path[0]) return false;
+    FILE *f = fopen(settings_conf_path, "r");
+    if (!f) return false;
+    char line[2048];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p && is_space(*p)) p++;
+        if (*p == '\0' || *p == '#' || *p == ';') continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        char *kend = eq;
+        while (kend > p && is_space(kend[-1])) kend--;
+        char *vstart = eq + 1;
+        while (*vstart && is_space(*vstart)) vstart++;
+        char *vend = vstart + strlen(vstart);
+        while (vend > vstart && is_space(vend[-1])) vend--;
+        *vend = '\0';
+        if (kend <= p || !vstart[0]) continue;
+        ui::String raw_key(p, static_cast<size_t>(kend - p));
+        if (!raw_key.starts_with("assoc.")) continue;
+        ui::String key;
+        for (size_t i = 0; i < raw_key.size(); i++) {
+            key.push_back(ascii_lower(raw_key[i]));
+        }
+        bool updated = false;
+        for (size_t i = 0; i < overrides_.size(); i++) {
+            if (overrides_[i].key == key) {
+                overrides_[i].app_id = vstart;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            overrides_.push_back(AssocOverride{ui::move(key), ui::String(vstart)});
+        }
+    }
+    fclose(f);
+    return true;
+}
+
+const AppEntry *AppAssociations::find_override(const char *mime_or_ext) const {
+    if (!mime_or_ext || !mime_or_ext[0] || overrides_.empty()) return nullptr;
+    ui::String key = assoc_override_key(mime_or_ext);
+    for (size_t i = 0; i < overrides_.size(); i++) {
+        if (overrides_[i].key == key) {
+            return find_by_id(overrides_[i].app_id.c_str());
+        }
+    }
+    return nullptr;
 }
 
 const AppEntry *AppAssociations::find_by_id(const char *id) const {
@@ -292,15 +369,20 @@ const AppEntry *AppAssociations::find_by_id(const char *id) const {
 }
 
 const AppEntry *AppAssociations::find_for_extension(const char *ext) const {
-    if (!ext || !ext[0]) return nullptr;
+    ui::String norm = normalize_ext(ext);
+    if (norm.empty()) return nullptr;
+    ui::String dotted = ui::String::format(".%s", norm.c_str());
+    if (const AppEntry *ov = find_override(dotted.c_str())) return ov;
+    if (const AppEntry *ov = find_override(norm.c_str())) return ov;
     for (size_t i = 0; i < apps_.size(); i++) {
-        if (apps_[i].handles_extension(ext)) return &apps_[i];
+        if (apps_[i].handles_extension(norm.c_str())) return &apps_[i];
     }
     return nullptr;
 }
 
 const AppEntry *AppAssociations::find_for_mime(const char *mime) const {
     if (!mime || !mime[0]) return nullptr;
+    if (const AppEntry *ov = find_override(mime)) return ov;
     for (size_t i = 0; i < apps_.size(); i++) {
         if (apps_[i].handles_mime(mime)) return &apps_[i];
     }
@@ -319,10 +401,22 @@ const AppEntry *AppAssociations::find_for_file(const char *file_path, bool is_di
 
     ui::String ext = file_extension_of(file_path);
     if (!ext.empty()) {
+        ui::String dotted = ui::String::format(".%s", ext.c_str());
+        if (const AppEntry *ov = find_override(dotted.c_str())) {
+            return ov;
+        }
+        if (const AppEntry *ov = find_override(ext.c_str())) {
+            return ov;
+        }
+        const char *mime = mime_for_extension(ext.c_str());
+        if (mime) {
+            if (const AppEntry *ov = find_override(mime)) {
+                return ov;
+            }
+        }
         if (const AppEntry *by_ext = find_for_extension(ext.c_str())) {
             return by_ext;
         }
-        const char *mime = mime_for_extension(ext.c_str());
         if (mime) {
             if (const AppEntry *by_mime = find_for_mime(mime)) {
                 return by_mime;
