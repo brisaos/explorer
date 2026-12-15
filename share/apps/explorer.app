@@ -2,7 +2,7 @@
 id = explorer
 name = Brisa Files
 name_es = Archivos
-icon = folder
+icon = app-explorer
 exec = /bin/explorer %f
 app_id = org.brisa.explorer
 category = System
